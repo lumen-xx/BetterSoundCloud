@@ -1,0 +1,56 @@
+[workspace]
+members = ["crates/sc-audio"]
+resolver = "3"
+
+[package]
+name = "better-soundcloud"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+description = "A minimal native SoundCloud player written in Rust with iced"
+repository = "https://github.com/lumen-xx/BetterSoundCloud"
+publish = false
+
+[[bin]]
+name = "better-soundcloud"
+path = "src/main.rs"
+
+[dependencies]
+sc-audio = { path = "crates/sc-audio" }
+iced = { version = "0.14", features = ["tokio", "canvas", "image", "advanced"] }
+lucide-icons = "1.96"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs"] }
+futures = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query", "http2", "gzip", "stream", "system-proxy", "charset"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.9"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
+lofty = "0.22"
+rfd = "0.15"
+open = "5"
+directories = "6"
+semver = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+iced_test = "0.14"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

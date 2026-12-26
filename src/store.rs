@@ -1,0 +1,157 @@
+//! Settings go to a JSON file; the API key and sign-in go to the system keychain.
+
+use std::path::PathBuf;
+
+use directories::{ProjectDirs, UserDirs};
+use serde::{Deserialize, Serialize};
+
+use crate::api::auth::{Credentials, Tokens};
+
+const SERVICE: &str = "BetterSoundCloud";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Equalizer {
+    #[default]
+    Flat,
+    Bass,
+    Vocal,
+    Bright,
+}
+
+impl Equalizer {
+    pub const ALL: [Self; 4] = [Self::Flat, Self::Bass, Self::Vocal, Self::Bright];
+
+    /// Gain in dB for 32 Hz up to 16 kHz, one octave apart.
+    pub fn gains(self) -> [f64; 10] {
+        match self {
+            Self::Flat => [0.0; 10],
+            Self::Bass => [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            Self::Vocal => [-2.0, -2.0, -1.0, 0.0, 2.0, 3.0, 3.0, 2.0, 0.0, -1.0],
+            Self::Bright => [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+        }
+    }
+}
+
+impl std::fmt::Display for Equalizer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Flat => "Flat",
+            Self::Bass => "Bass",
+            Self::Vocal => "Vocal",
+            Self::Bright => "Bright",
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub volume: f64,
+    /// Seconds. Zero still joins tracks without a gap.
+    pub crossfade: f64,
+    pub normalize: bool,
+    pub equalizer: Equalizer,
+    pub lyrics: bool,
+    pub autoplay: bool,
+    pub check_updates: bool,
+    pub music_dir: PathBuf,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let music = UserDirs::new()
+            .and_then(|dirs| {
+                dirs.audio_dir()
+                    .map(PathBuf::from)
+                    .or(Some(dirs.home_dir().join("Music")))
+            })
+            .unwrap_or_default();
+        Self {
+            volume: 0.8,
+            crossfade: 2.0,
+            normalize: true,
+            equalizer: Equalizer::Flat,
+            lyrics: true,
+            autoplay: true,
+            check_updates: true,
+            music_dir: music.join("BetterSoundCloud"),
+        }
+    }
+}
+
+fn settings_path() -> Option<PathBuf> {
+    Some(
+        ProjectDirs::from("io.github", "lumen-xx", "BetterSoundCloud")?
+            .config_dir()
+            .join("settings.json"),
+    )
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        settings_path()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let Some(path) = settings_path() else { return };
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(path.parent().expect("the path has a folder"))?;
+            let partial = path.with_extension("json.new");
+            std::fs::write(&partial, serde_json::to_vec_pretty(self)?)?;
+            std::fs::rename(partial, &path)
+        };
+        if let Err(error) = write() {
+            tracing::warn!("settings were not saved: {error}");
+        }
+    }
+}
+
+/// One keychain item for everything, so macOS asks for access once instead of twice.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Secrets {
+    pub credentials: Option<Credentials>,
+    pub tokens: Option<Tokens>,
+}
+
+fn entry() -> Result<keyring::Entry, keyring::Error> {
+    keyring::Entry::new(SERVICE, "account")
+}
+
+impl Secrets {
+    pub fn load() -> Self {
+        entry()
+            .and_then(|entry| entry.get_password())
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let json = serde_json::to_string(self).map_err(|error| error.to_string())?;
+        entry()
+            .and_then(|entry| entry.set_password(&json))
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn clear() {
+        if let Ok(entry) = entry() {
+            entry.delete_credential().ok();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_or_partial_settings_keep_their_values() {
+        let settings: Settings = serde_json::from_str(r#"{"volume":0.3,"gone":true}"#).unwrap();
+        assert_eq!(settings.volume, 0.3);
+        assert_eq!(settings.crossfade, Settings::default().crossfade);
+    }
+}
