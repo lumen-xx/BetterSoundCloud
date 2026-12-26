@@ -1,49 +1,17 @@
-use iced::widget::{Column, button, column, container, mouse_area, row, space};
-use iced::{Alignment, Color, Element, Fill};
+use iced::widget::{button, column, container, mouse_area, row, space};
+use iced::{Alignment, Element, Fill};
 use lucide_icons::Icon;
 
 use super::rows;
 use crate::app::{App, Message, Page, Tab};
-use crate::theme::{self, FAINT, MUTED, TEXT, icon, label, line, scrolled, sides};
-
-const SELECTED: Color = Color::from_rgb8(0x1C, 0x2C, 0x45);
+use crate::theme::{self, MUTED, TEXT, icon, label, sides};
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let playlists = app.playlists.ready().map(Vec::as_slice).unwrap_or_default();
-    let list = playlists.iter().map(|playlist| {
-        let page = Page::Playlist(playlist.urn.clone());
-        let selected = app.page == page;
-        button(
-            row![
-                rows::cover(app, playlist.artwork_url.as_deref(), 36.0, 5.0),
-                column![
-                    line(playlist.title.as_str(), 13.0, TEXT),
-                    label(rows::count(playlist.track_count, "track"), 11.0, MUTED),
-                ]
-                .spacing(2),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::Go(page))
-        .padding(sides(6.0, 8.0))
-        .width(Fill)
-        .style(move |_, status| {
-            let mut style = theme::ghost(status, 7.0);
-            if selected {
-                style.background = Some(SELECTED.into());
-            }
-            style
-        })
-        .into()
-    });
-    let heading = (!playlists.is_empty())
-        .then(|| container(label("Playlists", 11.0, FAINT)).padding(sides(4.0, 8.0)));
-
+    let playlists = app.playlists.ready().map(|all| all.len() as u64);
     let likes = app
         .user()
         .map(|user| user.public_favorites_count.max(app.liked.len() as u64));
-    let library = matches!(app.page, Page::Library(tab) if tab != Tab::Downloads);
+    let library = matches!(app.page, Page::Library(Tab::Likes | Tab::Recent));
     let navigation = column![
         entry(
             Icon::Compass,
@@ -60,6 +28,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Page::Library(Tab::Likes)
         ),
         entry(
+            Icon::ListMusic,
+            "Playlists",
+            playlists.filter(|count| *count > 0),
+            matches!(app.page, Page::Playlist(_) | Page::Library(Tab::Playlists)),
+            Page::Library(Tab::Playlists),
+        ),
+        entry(
             Icon::Download,
             "Downloads",
             Some(app.downloads.len() as u64).filter(|count| *count > 0),
@@ -73,14 +48,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
             app.page == Page::Profile,
             Page::Profile
         ),
+        entry(
+            Icon::Settings,
+            "Settings",
+            None,
+            app.page == Page::Settings,
+            Page::Settings
+        ),
     ]
     .spacing(2);
 
     column![
         // Room for the window buttons on macOS; the window can be moved by it.
-        mouse_area(container(space()).width(Fill).height(46)).on_press(Message::DragWindow),
-        heading,
-        scrolled(Column::with_children(list).spacing(1)),
+        mouse_area(container(space()).width(Fill).height(Fill)).on_press(Message::DragWindow),
         navigation,
     ]
     .spacing(4)

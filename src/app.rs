@@ -114,8 +114,6 @@ pub enum Panel {
 #[allow(clippy::large_enum_variant, reason = "at most one is open")]
 #[derive(Debug, Clone)]
 pub enum Popup {
-    /// Play order of the "Play liked" button.
-    PlayMenu,
     Track(Track, Option<Playlist>),
     Rename(Playlist, String),
 }

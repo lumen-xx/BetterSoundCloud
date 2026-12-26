@@ -52,6 +52,9 @@ async fn the_sidebar_leads_to_every_page() {
     click(&mut app, "Library");
     assert_eq!(app.page, Page::Library(Tab::Likes));
     assert!(shows(&app, "Night Bus Home"));
+    assert!(!shows(&app, "Focus"));
+    click(&mut app, "Playlists");
+    assert_eq!(app.page, Page::Library(Tab::Playlists));
     click(&mut app, "Focus");
     assert!(matches!(app.page, Page::Playlist(_)));
     click(&mut app, "Profile");
@@ -62,6 +65,8 @@ async fn the_sidebar_leads_to_every_page() {
     assert_eq!(app.page, Page::Profile);
     drop(app.update(Message::Forward));
     assert_eq!(app.page, Page::Library(Tab::Downloads));
+    click(&mut app, "Settings");
+    assert_eq!(app.page, Page::Settings);
 }
 
 #[tokio::test]
@@ -182,7 +187,6 @@ async fn every_page_and_popup_draws_in_the_smallest_window() {
     ] {
         drop(app.update(Message::Go(page)));
         for popup in [
-            Popup::PlayMenu,
             Popup::Track(track.clone(), Some(playlist.clone())),
             Popup::Rename(playlist.clone(), "x".into()),
         ] {

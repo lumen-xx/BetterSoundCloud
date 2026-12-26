@@ -1,9 +1,9 @@
-use iced::widget::{Id, button, column, container, mouse_area, row, space, stack, text_input};
+use iced::widget::{Id, container, mouse_area, row, space, stack, text_input};
 use iced::{Alignment, Element, Fill};
 use lucide_icons::Icon;
 
-use crate::app::{App, List, Message, Page, Popup, SEARCH};
-use crate::theme::{self, ACCENT, FAINT, MUTED, TEXT, icon, icon_button, label, sides};
+use crate::app::{App, Message, SEARCH};
+use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, sides};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let back = icon_button(
@@ -53,52 +53,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
     ]
     .width(340);
 
-    let import = button(
-        row![icon(Icon::Plus, 14.0, TEXT), label("Import…", 13.0, TEXT)]
-            .spacing(7)
-            .align_y(Alignment::Center),
-    )
-    .on_press(Message::Import)
-    .padding(sides(6.5, 12.0))
-    .style(|_, status| theme::framed(status));
-
-    let play = row![
-        button(
-            row![
-                icon(Icon::Play, 13.0, ACCENT),
-                label("Play liked songs", 13.0, TEXT)
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::PlayAll(List::Likes, false))
-        .padding(sides(6.5, 12.0))
-        .style(|_, status| {
-            let mut style = theme::framed(status);
-            style.border.radius = iced::border::left(8.0);
-            style
-        }),
-        button(icon(Icon::ChevronDown, 13.0, MUTED))
-            .on_press(Message::Popup(Popup::PlayMenu))
-            .padding(sides(8.5, 9.0))
-            .style(|_, status| {
-                let mut style = theme::framed(status);
-                style.border.radius = iced::border::right(8.0);
-                style
-            }),
-    ];
-
     let bar = row![
-        icon_button(Icon::Settings, 15.0, TEXT).on_press(Message::Go(Page::Settings)),
         back,
         forward,
         space::horizontal(),
         search,
-        space::horizontal().width(14),
-        icon_button(Icon::FolderOpen, 15.0, TEXT).on_press(Message::OpenFolder),
-        import,
-        space::horizontal().width(8),
-        play,
+        space::horizontal(),
+        // As wide as the two buttons, so the search field stays centred.
+        space::horizontal().width(60),
     ]
     .spacing(4)
     .align_y(Alignment::Center);
@@ -109,24 +71,5 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }))
     .on_press(Message::DragWindow)
     .on_double_click(Message::ZoomWindow)
-    .into()
-}
-
-pub fn play_menu<'a>() -> Element<'a, Message> {
-    let item = |glyph, text, shuffle| {
-        button(
-            row![icon(glyph, 14.0, MUTED), label(text, 13.0, TEXT)]
-                .spacing(9)
-                .align_y(Alignment::Center),
-        )
-        .on_press(Message::PlayAll(List::Likes, shuffle))
-        .padding(sides(8.0, 9.0))
-        .width(Fill)
-        .style(|_, status| theme::ghost(status, 6.0))
-    };
-    column![
-        item(Icon::Play, "Newest first", false),
-        item(Icon::Shuffle, "Shuffle", true)
-    ]
     .into()
 }

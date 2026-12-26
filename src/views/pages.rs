@@ -236,7 +236,15 @@ fn library(app: &App, tab: Tab) -> Element<'_, Message> {
     });
     let buttons = match tab {
         Tab::Likes => Some(play_buttons(List::Likes)),
-        Tab::Downloads if !app.downloads.is_empty() => Some(play_buttons(List::Downloads)),
+        Tab::Downloads => Some(
+            if app.downloads.is_empty() {
+                Row::new()
+            } else {
+                play_buttons(List::Downloads)
+            }
+            .push(icon_button(Icon::FolderOpen, 15.0, MUTED).on_press(Message::OpenFolder))
+            .align_y(Alignment::Center),
+        ),
         _ => None,
     };
     let content = match tab {

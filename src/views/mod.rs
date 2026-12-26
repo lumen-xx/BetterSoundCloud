@@ -73,25 +73,7 @@ fn popup_view<'a>(app: &'a App, popup: &'a Popup) -> Element<'a, Message> {
         )
         .on_press(Message::ClosePopup)
     };
-    if let Popup::PlayMenu = popup {
-        let menu = container(topbar::play_menu())
-            .padding(6)
-            .width(200)
-            .style(theme::popup);
-        return stack![
-            opaque(backdrop(0.0)),
-            container(opaque(menu))
-                .align_right(Fill)
-                .padding(iced::Padding {
-                    top: 48.0,
-                    right: 11.0,
-                    ..iced::Padding::ZERO
-                }),
-        ]
-        .into();
-    }
     let body: Element<'_, Message> = match popup {
-        Popup::PlayMenu => space().into(),
         Popup::Track(track, within) => rows::track_menu(app, track, within.as_ref()),
         Popup::Rename(_, title) => column![
             strong("Rename playlist", 16.0),
