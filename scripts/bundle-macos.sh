@@ -8,7 +8,8 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 app="$work/BetterSoundCloud.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp assets/icon.icns "$app/Contents/Resources/icon.icns"
 cp "$binary" "$app/Contents/MacOS/BetterSoundCloud"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -18,6 +19,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>BetterSoundCloud</string>
   <key>CFBundleIdentifier</key><string>io.github.lumen-xx.BetterSoundCloud</string>
   <key>CFBundleExecutable</key><string>BetterSoundCloud</string>
+  <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>

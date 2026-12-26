@@ -1,13 +1,17 @@
 //! Where music comes from: the user's SoundCloud account, or the demo.
 
 use crate::api::model::{Page, Playlist, Track, User};
+use crate::api::relay::Relay;
 use crate::api::{Audio, Client, Error};
 use crate::demo;
 use crate::player::Progress;
 
 #[derive(Debug, Clone)]
 pub enum Backend {
+    /// With the user's own API key.
     SoundCloud(Client),
+    /// Through the servers of SoundCloud Desktop.
+    Relay(Relay),
     Demo,
     /// Local files only.
     None,
@@ -27,13 +31,14 @@ impl Backend {
         match self {
             Self::SoundCloud(client) => Ok(client),
             Self::Demo => Err(Error::Other(DEMO.into())),
-            Self::None => Err(Error::SignedOut),
+            Self::Relay(_) | Self::None => Err(Error::SignedOut),
         }
     }
 
     pub async fn me(self) -> Result<User, Error> {
         match self {
             Self::Demo => Ok(demo::user()),
+            Self::Relay(relay) => relay.me().await,
             live => live.client()?.me().await,
         }
     }
@@ -41,17 +46,22 @@ impl Backend {
     pub async fn likes(self) -> Result<Page<Track>, Error> {
         match self {
             Self::Demo => Ok(single(demo::likes())),
+            Self::Relay(relay) => relay.likes().await,
             live => live.client()?.likes().await,
         }
     }
 
     pub async fn more(self, next: String) -> Result<Page<Track>, Error> {
-        self.client()?.more(&next).await
+        match self {
+            Self::Relay(relay) => relay.more(&next).await,
+            live => live.client()?.more(&next).await,
+        }
     }
 
     pub async fn playlists(self) -> Result<Vec<Playlist>, Error> {
         match self {
             Self::Demo => Ok(demo::playlists()),
+            Self::Relay(relay) => relay.playlists().await,
             live => live.client()?.playlists().await,
         }
     }
@@ -59,6 +69,7 @@ impl Backend {
     pub async fn playlist_tracks(self, urn: String) -> Result<Vec<Track>, Error> {
         match self {
             Self::Demo => Ok(demo::playlist_tracks(&urn)),
+            Self::Relay(relay) => relay.playlist_tracks(&urn).await,
             live => live.client()?.playlist_tracks(&urn).await,
         }
     }
@@ -66,6 +77,8 @@ impl Backend {
     pub async fn recent(self) -> Result<Vec<Track>, Error> {
         match self {
             Self::Demo => Ok(demo::recent()),
+            // The server only knows what was played through it, so the app keeps its own list.
+            Self::Relay(_) => Ok(crate::store::history()),
             live => live.client()?.recent().await,
         }
     }
@@ -73,6 +86,7 @@ impl Backend {
     pub async fn feed(self) -> Result<Vec<Track>, Error> {
         match self {
             Self::Demo => Ok(demo::feed()),
+            Self::Relay(relay) => relay.feed().await,
             live => live.client()?.feed().await,
         }
     }
@@ -80,6 +94,7 @@ impl Backend {
     pub async fn related(self, urn: String) -> Result<Vec<Track>, Error> {
         match self {
             Self::Demo => Ok(demo::related()),
+            Self::Relay(relay) => relay.related(&urn).await,
             live => live.client()?.related(&urn).await,
         }
     }
@@ -87,6 +102,7 @@ impl Backend {
     pub async fn genre(self, name: String) -> Result<Vec<Track>, Error> {
         match self {
             Self::Demo => Ok(demo::genre(&name)),
+            Self::Relay(relay) => relay.genre(&name).await,
             live => live.client()?.genre(&name).await,
         }
     }
@@ -94,6 +110,7 @@ impl Backend {
     pub async fn my_tracks(self) -> Result<Vec<Track>, Error> {
         match self {
             Self::Demo => Ok(demo::my_tracks()),
+            Self::Relay(relay) => relay.my_tracks().await,
             live => live.client()?.my_tracks().await,
         }
     }
@@ -109,7 +126,9 @@ impl Backend {
         .any(|host| query.starts_with(host));
         match self {
             Self::Demo => Ok(single(demo::search(&query))),
+            Self::Relay(relay) if is_link => Ok(single(vec![relay.resolve(&query).await?])),
             live if is_link => Ok(single(vec![live.client()?.resolve(&query).await?])),
+            Self::Relay(relay) => relay.search(&query).await,
             live => live.client()?.search(&query).await,
         }
     }
@@ -117,16 +136,23 @@ impl Backend {
     pub async fn set_liked(self, urn: String, liked: bool) -> Result<(), Error> {
         match self {
             Self::Demo => Ok(()),
+            Self::Relay(relay) => relay.set_liked(&urn, liked).await,
             live => live.client()?.set_liked(&urn, liked).await,
         }
     }
 
     pub async fn create_playlist(self, title: String) -> Result<Playlist, Error> {
-        self.client()?.create_playlist(&title).await
+        match self {
+            Self::Relay(relay) => relay.create_playlist(&title).await,
+            live => live.client()?.create_playlist(&title).await,
+        }
     }
 
     pub async fn rename_playlist(self, urn: String, title: String) -> Result<(), Error> {
-        self.client()?.rename_playlist(&urn, &title).await
+        match self {
+            Self::Relay(relay) => relay.rename_playlist(&urn, &title).await,
+            live => live.client()?.rename_playlist(&urn, &title).await,
+        }
     }
 
     pub async fn edit_playlist(
@@ -135,7 +161,27 @@ impl Backend {
         track: String,
         add: bool,
     ) -> Result<(), Error> {
-        self.client()?.edit_playlist(&playlist, &track, add).await
+        match self {
+            Self::Relay(relay) => relay.edit_playlist(&playlist.urn, &track, add).await,
+            live => live.client()?.edit_playlist(&playlist, &track, add).await,
+        }
+    }
+
+    /// Only possible through SoundCloud Desktop's servers; the official API has no such call.
+    pub async fn edit_profile(self, name: String, handle: String) -> Result<(), Error> {
+        match self {
+            Self::Demo => Ok(()),
+            Self::Relay(relay) => relay.edit_profile(&name, &handle).await,
+            _ => Err(Error::SignedOut),
+        }
+    }
+
+    pub async fn set_picture(self, picture: Vec<u8>) -> Result<(), Error> {
+        match self {
+            Self::Demo => Ok(()),
+            Self::Relay(relay) => relay.set_picture(&picture).await,
+            _ => Err(Error::SignedOut),
+        }
     }
 
     pub async fn audio(self, track: Track, progress: Progress) -> Result<Audio, Error> {
@@ -149,6 +195,7 @@ impl Backend {
             Self::Demo => tokio::task::spawn_blocking(move || demo::audio(&track))
                 .await
                 .map_err(|_| Error::BadStream),
+            Self::Relay(relay) => relay.audio(&track.urn, |value| progress.set(value)).await,
             live => {
                 live.client()?
                     .audio(&track.urn, |value| progress.set(value))

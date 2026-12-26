@@ -4,18 +4,35 @@ use std::time::{Duration, Instant};
 
 use iced::{Task, window};
 
-use crate::app::{App, List, Message, Page, Panel, Tab};
+use crate::app::{App, List, Message, Page, Panel};
+use crate::store::Scene;
 
-const SHOTS: [&str; 9] = [
+const SHOTS: [&str; 25] = [
     "discover",
+    "likes",
     "library",
+    "playlists",
     "playlist",
     "search",
     "profile",
     "downloads",
     "settings",
+    "collapsed",
     "now-playing",
+    "halo",
+    "aurora",
+    "ripple",
+    "bloom",
+    "skyline",
+    "bubbles",
+    "spiral",
+    "prism",
+    "silk",
+    "contour",
+    "halftone",
+    "backgrounds",
     "queue",
+    "sign-in",
 ];
 
 fn after(millis: u64, message: Message) -> Task<Message> {
@@ -36,25 +53,49 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
     };
     let scene = match *name {
         "discover" => app.update(Message::Play(List::Likes, 0)),
-        "library" => app.update(Message::Go(Page::Library(Tab::Likes))),
+        "library" => app.update(Message::Go(Page::Library)),
+        "likes" => app.update(Message::Go(Page::Likes)),
+        "playlists" => app.update(Message::Go(Page::Playlists)),
         "playlist" => app.update(Message::Go(Page::Playlist("demo-playlist:0".into()))),
         "search" => {
             app.query = "indie".into();
             app.update(Message::Search)
         }
         "profile" => app.update(Message::Go(Page::Profile)),
-        "downloads" => app.update(Message::Go(Page::Library(Tab::Downloads))),
+        "downloads" => app.update(Message::Go(Page::Downloads)),
         "settings" => app.update(Message::Go(Page::Settings)),
+        "collapsed" => Task::batch([
+            app.update(Message::ToggleSidebar),
+            app.update(Message::Go(Page::Discover)),
+        ]),
+        "backgrounds" => app.update(Message::ToggleScenes),
+        "sign-in" => {
+            app.session = crate::app::Session::SignedOut;
+            Task::batch([
+                app.update(Message::ToggleSidebar),
+                app.update(Message::ToggleNowPlaying),
+            ])
+        }
         "now-playing" => {
             app.seek(36.5);
             app.update(Message::ToggleNowPlaying)
         }
-        _ => app.update(Message::ShowPanel(Panel::Queue)),
+        "queue" => {
+            app.scene_menu = false;
+            app.update(Message::ShowPanel(Panel::Queue))
+        }
+        name => match Scene::ALL
+            .into_iter()
+            .find(|scene| format!("{scene:?}").to_lowercase() == name)
+        {
+            Some(scene) => app.update(Message::Scene(scene)),
+            None => Task::none(),
+        },
     };
     let Some(id) = app.window else {
         return iced::exit();
     };
-    let shot = after(2600, Message::Quiet)
+    let shot = after(1500, Message::Quiet)
         .chain(window::screenshot(id).map(move |shot| Message::Shot(step, shot)));
     Task::batch([scene, shot])
 }

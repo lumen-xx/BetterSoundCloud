@@ -2,6 +2,7 @@ use iced::widget::{Id, container, mouse_area, row, space, stack, text_input};
 use iced::{Alignment, Element, Fill};
 use lucide_icons::Icon;
 
+use super::sidebar;
 use crate::app::{App, Message, SEARCH};
 use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, sides};
 
@@ -30,7 +31,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
             bottom: 7.0,
             left: 32.0,
         })
-        .style(theme::field);
+        .style(|theme, status| {
+            let mut style = theme::field(theme, status);
+            style.border.radius = 100.0.into();
+            style
+        });
     let hint = container(label(
         if cfg!(target_os = "macos") {
             "⌘K"
@@ -48,7 +53,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             row![icon(Icon::Search, 14.0, MUTED), space::horizontal(), hint]
                 .align_y(Alignment::Center)
         )
-        .padding(sides(0.0, 10.0))
+        .padding(sides(0.0, 11.0))
         .center_y(Fill),
     ]
     .width(340);
@@ -65,10 +70,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .spacing(4)
     .align_y(Alignment::Center);
 
-    mouse_area(container(bar).center_y(52).padding(iced::Padding {
-        right: 11.0,
-        ..iced::Padding::ZERO
-    }))
+    mouse_area(
+        container(bar)
+            .center_y(sidebar::CLOSED)
+            .padding(iced::Padding {
+                right: 11.0,
+                // The window buttons on macOS are wider than the closed sidebar.
+                left: if cfg!(target_os = "macos") {
+                    30.0 * (1.0 - sidebar::openness(app))
+                } else {
+                    0.0
+                },
+                ..iced::Padding::ZERO
+            }),
+    )
     .on_press(Message::DragWindow)
     .on_double_click(Message::ZoomWindow)
     .into()

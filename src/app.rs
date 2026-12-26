@@ -6,40 +6,48 @@ use std::time::{Duration, Instant};
 
 use iced::animation::{Animation, Easing};
 use iced::keyboard::{self, Key, key::Named};
+use iced::widget::operation::AbsoluteOffset;
 use iced::widget::{Id, operation};
 use iced::{Size, Subscription, Task, event, window};
 
 use crate::api::auth::Credentials;
 use crate::api::model::{Page as Batch, Playlist, Track, User};
+use crate::api::relay::Relay;
 use crate::api::{self, Audio, Client, Error};
 use crate::art::{self, Art, Gallery};
 use crate::backend::Backend;
 use crate::lyrics::{self, Lyrics};
 use crate::media::{Command, MediaKeys};
 use crate::player::{Phase, Player, Signal};
-use crate::store::{Equalizer, Secrets, Settings};
+use crate::store::{self, Equalizer, Scene, Secrets, Settings};
 use crate::updater::{self, Update};
+use crate::widgets::waveform::Peaks;
 use crate::{demo, local};
 
 pub const SEARCH: &str = "search";
 pub const GENRES: [&str; 5] = ["Ambient", "Electronic", "House", "Lo-fi", "Indie"];
 const TICK: Duration = Duration::from_millis(100);
 const MAX_FAILURES: u32 = 3;
+/// Steps of a waveform; enough for the widest window.
+const PEAKS: usize = 1600;
+const KEPT_HISTORY: usize = 100;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tab {
-    Likes,
-    Playlists,
-    Downloads,
-    Recent,
+fn motion(on: bool, millis: u64) -> Animation<bool> {
+    Animation::new(on)
+        .duration(Duration::from_millis(millis))
+        .easing(Easing::EaseOutCubic)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
+    Likes,
     Discover,
-    Search,
-    Library(Tab),
+    Library,
+    Playlists,
+    Recent,
+    Downloads,
     Playlist(String),
+    Search,
     Profile,
     Settings,
 }
@@ -116,6 +124,8 @@ pub enum Panel {
 pub enum Popup {
     Track(Track, Option<Playlist>),
     Rename(Playlist, String),
+    /// With the display name being typed.
+    Profile(String),
 }
 
 #[allow(clippy::large_enum_variant, reason = "messages are short-lived")]
@@ -141,6 +151,15 @@ pub enum Message {
     Popup(Popup),
     ClosePopup,
 
+    ToggleSidebar,
+    Scene(Scene),
+    ScenePerSong(bool),
+    ToggleScenes,
+    /// Moves a shelf of covers left (-1) or right (1).
+    Slide(usize, f32),
+
+    SignIn,
+    KeyForm,
     ClientId(String),
     ClientSecret(String),
     Connect,
@@ -186,6 +205,7 @@ pub enum Message {
     Autoplay(u64, Result<Vec<Track>, Error>),
     LyricsReady(String, Lyrics),
     Artwork(art::Key, Option<Art>),
+    Peaks(String, Option<Peaks>),
 
     Like(Track),
     LikeDone(Track, bool, Result<(), Error>),
@@ -197,6 +217,12 @@ pub enum Message {
     RenameText(String),
     RenameSave,
     Renamed(String, String, Result<(), Error>),
+
+    ProfileName(String),
+    ProfileSave,
+    ProfileSaved(Result<(), Error>),
+    ChoosePicture,
+    PictureChosen(Option<Vec<u8>>),
 
     Import,
     ImportFiles(Vec<PathBuf>),
@@ -234,11 +260,19 @@ pub struct App {
     pub backend: Backend,
     pub session: Session,
     connecting: Option<iced::task::Handle>,
+    /// The fields for an own API key are open.
+    pub key_form: bool,
 
     pub page: Page,
     pub back: Vec<Page>,
     pub forward: Vec<Page>,
     pub popup: Option<Popup>,
+    /// The new page fading in.
+    pub turn: Animation<bool>,
+    pub side: Animation<bool>,
+    pub pop: Animation<bool>,
+    /// A shelf being scrolled, and how far it still has to go.
+    glide: Option<(usize, f32)>,
 
     pub likes: Remote<Vec<Track>>,
     pub likes_next: Option<String>,
@@ -270,7 +304,12 @@ pub struct App {
     pub lyrics: Lyrics,
     /// Where the lyrics are scrolled to, easing towards the current line.
     pub scroll: f32,
-    pub spin: f32,
+    /// The time of the moving shapes; it runs faster while the music is loud.
+    pub flow: f32,
+    pub scene_menu: bool,
+    pub scene_from: Scene,
+    pub scene_fade: Animation<bool>,
+    peaks: Vec<(String, Peaks)>,
     /// The cover being faded out, and how far that is.
     pub previous_art: Option<Art>,
     pub art_fade: Animation<bool>,
@@ -301,8 +340,13 @@ impl App {
         let backend = match &secrets {
             _ if launch.demo => Backend::Demo,
             Secrets {
+                relay: Some(session),
+                ..
+            } => Backend::Relay(relay(Some(session.clone()))),
+            Secrets {
                 credentials: Some(credentials),
                 tokens: Some(_),
+                ..
             } => Backend::SoundCloud(client(credentials.clone(), &secrets)),
             _ => Backend::None,
         };
@@ -312,6 +356,15 @@ impl App {
             size: crate::WINDOW_SIZE,
             now,
             player: Player::new(&settings, launch.tour.is_some()),
+            turn: motion(true, 320),
+            side: motion(settings.sidebar, 300),
+            pop: motion(true, 260),
+            glide: None,
+            scene_menu: false,
+            scene_from: settings.scene,
+            scene_fade: motion(true, 900),
+            peaks: Vec::new(),
+            key_form: false,
             settings,
             credentials: secrets.credentials.clone().unwrap_or_default(),
             secrets,
@@ -345,13 +398,11 @@ impl App {
             muted: None,
             media: None,
             gallery: Gallery::default(),
-            open: Animation::new(false)
-                .duration(Duration::from_millis(420))
-                .easing(Easing::EaseOutCubic),
+            open: motion(false, 460),
             panel: Some(Panel::Lyrics),
             lyrics: Lyrics::Off,
             scroll: 0.0,
-            spin: 0.0,
+            flow: 0.0,
             previous_art: None,
             art_fade: Animation::new(true)
                 .duration(Duration::from_millis(900))
@@ -400,8 +451,10 @@ impl App {
                 _ => None,
             }),
         ];
-        let toast = self.toast.is_some();
-        if self.open.value() || self.open.is_animating(self.now) || toast {
+        let moving = [&self.open, &self.turn, &self.side, &self.pop]
+            .iter()
+            .any(|animation| animation.is_animating(self.now));
+        if self.open.value() || moving || self.glide.is_some() || self.toast.is_some() {
             all.push(window::frames().map(Message::Frame));
         }
         Subscription::batch(all)
@@ -447,6 +500,18 @@ impl App {
             .get(self.player.queue.current()?.artwork(), art::Size::Large)
     }
 
+    /// The waveform of the current song, once it is worked out.
+    pub fn peaks(&self) -> Option<&Peaks> {
+        let urn = &self.player.queue.current()?.urn;
+        self.peaks
+            .iter()
+            .find_map(|(of, peaks)| (of == urn).then_some(peaks))
+    }
+
+    pub fn can_edit_profile(&self) -> bool {
+        matches!(self.backend, Backend::Relay(_) | Backend::Demo)
+    }
+
     /// The seconds shown on the timeline, following the handle while it is dragged.
     pub fn position(&self) -> f64 {
         self.dragging.unwrap_or_else(|| self.player.position())
@@ -457,11 +522,29 @@ impl App {
     }
 
     fn go(&mut self, page: Page) -> Task<Message> {
-        if self.page != page {
-            self.back.push(std::mem::replace(&mut self.page, page));
-            self.forward.clear();
+        if self.page == page {
+            return self.arrive();
         }
-        self.arrive()
+        let old = std::mem::replace(&mut self.page, page);
+        self.forward.clear();
+        let task = self.turn();
+        self.back.push(old);
+        task
+    }
+
+    /// Fades to the page that was just set.
+    fn turn(&mut self) -> Task<Message> {
+        self.now = Instant::now();
+        self.turn = motion(false, 320).go(true, self.now);
+        self.glide = None;
+        let top = operation::scroll_to(
+            Id::new(crate::views::PAGE),
+            AbsoluteOffset {
+                x: None,
+                y: Some(0.0),
+            },
+        );
+        Task::batch([top, self.arrive()])
     }
 
     /// Loads what the page now showing needs.
@@ -470,29 +553,37 @@ impl App {
         if self.open.value() {
             self.open.go_mut(false, Instant::now());
         }
-        let ready = self.user().is_some();
-        match self.page.clone() {
-            Page::Library(Tab::Downloads) => self.scan(),
-            Page::Library(Tab::Recent) if ready && self.recent.needs_load() => self.load_recent(),
-            Page::Library(Tab::Likes) if ready && self.likes.needs_load() => self.load_likes(),
-            Page::Library(Tab::Playlists) if ready && self.playlists.needs_load() => {
-                self.load_playlists()
-            }
-            Page::Profile if ready && self.mine.needs_load() => {
-                self.mine = Remote::Loading;
-                Task::perform(self.backend.clone().my_tracks(), Message::Mine)
-            }
-            Page::Playlist(urn)
-                if ready
-                    && self
-                        .playlist_tracks
-                        .get(&urn)
-                        .is_none_or(Remote::needs_load) =>
-            {
-                self.load_playlist(urn)
-            }
-            _ => Task::none(),
+        let page = self.page.clone();
+        if matches!(page, Page::Downloads) {
+            return self.scan();
         }
+        if self.user().is_none() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        if matches!(page, Page::Likes | Page::Library) && self.likes.needs_load() {
+            tasks.push(self.load_likes());
+        }
+        if matches!(page, Page::Playlists | Page::Library) && self.playlists.needs_load() {
+            tasks.push(self.load_playlists());
+        }
+        if matches!(page, Page::Recent | Page::Library) && self.recent.needs_load() {
+            tasks.push(self.load_recent());
+        }
+        if page == Page::Profile && self.mine.needs_load() {
+            self.mine = Remote::Loading;
+            tasks.push(Task::perform(
+                self.backend.clone().my_tracks(),
+                Message::Mine,
+            ));
+        }
+        if let Page::Playlist(urn) = page {
+            let tracks = self.playlist_tracks.get(&urn);
+            if tracks.is_none_or(Remote::needs_load) {
+                tasks.push(self.load_playlist(urn));
+            }
+        }
+        Task::batch(tasks)
     }
 
     // Loading
@@ -629,6 +720,10 @@ impl App {
             .go(true, now);
         self.scroll = 0.0;
         self.dragging = None;
+        if self.settings.scene_per_song {
+            // Never asks for a task of its own.
+            drop(self.update(Message::Scene(self.settings.scene.step(1))));
+        }
         if let Some(media) = &mut self.media {
             media.show(&track);
         }
@@ -776,20 +871,68 @@ impl App {
         Task::batch(tasks)
     }
 
-    fn frame(&mut self, now: Instant) {
+    fn frame(&mut self, now: Instant) -> Task<Message> {
         let elapsed = now
             .saturating_duration_since(self.now)
             .as_secs_f32()
             .min(0.1);
         self.now = now;
         self.player.animate();
-        if self.player.phase == Phase::Playing {
-            self.spin += elapsed * 0.05;
-        }
+        self.flow += elapsed
+            * match self.player.phase {
+                Phase::Playing => 0.7 + self.player.bass() * 1.8,
+                _ => 0.2,
+            };
         if let Lyrics::Synced(lines) = &self.lyrics {
             let target = crate::views::now_playing::lyric_offset(self, lines);
             self.scroll += (target - self.scroll) * (1.0 - (-elapsed * 6.0).exp());
         }
+        let Some((shelf, left)) = self.glide else {
+            return Task::none();
+        };
+        let step = left * (1.0 - (-elapsed * 11.0).exp());
+        self.glide = (left.abs() > 1.0).then_some((shelf, left - step));
+        operation::scroll_by(
+            Id::from(crate::views::shelf_id(shelf)),
+            AbsoluteOffset { x: step, y: 0.0 },
+        )
+    }
+
+    /// Works out the waveform of a song from its audio, away from the interface.
+    fn measure(&self, urn: &str, audio: &Audio) -> Task<Message> {
+        if self.peaks.iter().any(|(of, _)| of == urn) {
+            return Task::none();
+        }
+        let (urn, audio) = (urn.to_owned(), audio.clone());
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || sc_audio::envelope(&audio, PEAKS))
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(Peaks::from)
+            },
+            move |peaks| Message::Peaks(urn.clone(), peaks),
+        )
+    }
+
+    /// SoundCloud Desktop's servers only know what they delivered, so the app remembers itself.
+    fn remember(&mut self) {
+        let Some(track) = self.player.queue.current().cloned() else {
+            return;
+        };
+        if !matches!(self.backend, Backend::Relay(_)) || track.is_local() {
+            return;
+        }
+        let mut history = match std::mem::take(&mut self.recent) {
+            Remote::Ready(history) => history,
+            _ => store::history(),
+        };
+        history.retain(|other| other.urn != track.urn);
+        history.insert(0, track);
+        history.truncate(KEPT_HISTORY);
+        store::save_history(&history);
+        self.recent = Remote::Ready(history);
     }
 
     // Account
@@ -805,7 +948,7 @@ impl App {
         }
         self.secrets = Secrets {
             credentials: Some(credentials.clone()),
-            tokens: None,
+            ..Secrets::default()
         };
         if let Err(error) = self.secrets.save() {
             tracing::warn!("keychain: {error}");
@@ -816,6 +959,17 @@ impl App {
         self.session = Session::Connecting;
         let (task, handle) =
             Task::perform(async move { client.sign_in().await }, Message::Connected).abortable();
+        self.connecting = Some(handle);
+        task
+    }
+
+    /// Signs in through SoundCloud Desktop's servers.
+    fn sign_in(&mut self) -> Task<Message> {
+        let relay = relay(None);
+        self.backend = Backend::Relay(relay.clone());
+        self.session = Session::Connecting;
+        let (task, handle) =
+            Task::perform(async move { relay.sign_in().await }, Message::Connected).abortable();
         self.connecting = Some(handle);
         task
     }
@@ -889,6 +1043,10 @@ impl App {
         }
         match key {
             Key::Named(Named::Escape) if self.popup.is_some() => self.popup = None,
+            Key::Named(Named::Escape) if self.scene_menu => self.scene_menu = false,
+            Key::Character(letter) if letter == "b" && self.open.value() => {
+                return self.update(Message::Scene(self.settings.scene.step(1)));
+            }
             Key::Named(Named::Escape) if self.open.value() => {
                 self.open.go_mut(false, Instant::now())
             }
@@ -903,7 +1061,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Tick => return self.tick(),
-            Message::Frame(now) => self.frame(now),
+            Message::Frame(now) => return self.frame(now),
             Message::Quiet => {}
             Message::Opened(id) => {
                 self.window = Some(id);
@@ -947,20 +1105,25 @@ impl App {
                 if self.open.value() {
                     self.open.go_mut(false, Instant::now());
                 } else if let Some(page) = self.back.pop() {
-                    self.forward.push(std::mem::replace(&mut self.page, page));
-                    return self.arrive();
+                    let old = std::mem::replace(&mut self.page, page);
+                    let task = self.turn();
+                    self.forward.push(old);
+                    return task;
                 }
             }
             Message::Forward => {
                 if let Some(page) = self.forward.pop() {
-                    self.back.push(std::mem::replace(&mut self.page, page));
-                    return self.arrive();
+                    let old = std::mem::replace(&mut self.page, page);
+                    let task = self.turn();
+                    self.back.push(old);
+                    return task;
                 }
             }
             Message::ToggleNowPlaying => {
                 if self.player.queue.current().is_some() || self.open.value() {
                     let open = !self.open.value();
                     self.popup = None;
+                    self.scene_menu = false;
                     self.now = Instant::now();
                     self.open.go_mut(open, self.now);
                 }
@@ -978,12 +1141,42 @@ impl App {
             Message::Popup(popup) => {
                 self.playlist_name.clear();
                 self.popup = Some(popup);
+                self.now = Instant::now();
+                self.pop = motion(false, 260).go(true, self.now);
                 if self.user().is_some() && self.playlists.needs_load() {
                     return self.load_playlists();
                 }
             }
             Message::ClosePopup => self.popup = None,
 
+            Message::ToggleSidebar => {
+                self.settings.sidebar = !self.settings.sidebar;
+                self.now = Instant::now();
+                self.side.go_mut(self.settings.sidebar, self.now);
+                self.save();
+            }
+            Message::Scene(scene) if scene != self.settings.scene => {
+                self.scene_from = std::mem::replace(&mut self.settings.scene, scene);
+                self.scene_fade = motion(false, 900).go(true, Instant::now());
+                self.save();
+            }
+            Message::Scene(_) => {}
+            Message::ScenePerSong(on) => {
+                self.settings.scene_per_song = on;
+                self.save();
+            }
+            Message::ToggleScenes => self.scene_menu = !self.scene_menu,
+            Message::Slide(shelf, direction) => {
+                let left = match self.glide {
+                    Some((moving, left)) if moving == shelf => left,
+                    _ => 0.0,
+                };
+                self.now = Instant::now();
+                self.glide = Some((shelf, left + direction * 546.0));
+            }
+
+            Message::SignIn => return self.sign_in(),
+            Message::KeyForm => self.key_form = true,
             Message::ClientId(text) => self.credentials.client_id = text,
             Message::ClientSecret(text) => self.credentials.client_secret = text,
             Message::Connect => return self.connect(),
@@ -1029,10 +1222,13 @@ impl App {
                 self.player.stop();
                 return Task::perform(
                     async move {
-                        if let Backend::SoundCloud(client) = backend {
-                            client.disconnect().await;
-                            Secrets::clear();
+                        match backend {
+                            Backend::SoundCloud(client) => client.disconnect().await,
+                            Backend::Relay(relay) => relay.disconnect().await,
+                            Backend::Demo | Backend::None => return,
                         }
+                        Secrets::clear();
+                        store::clear_history();
                     },
                     |()| Message::Disconnected,
                 );
@@ -1168,10 +1364,13 @@ impl App {
                 return match self.page.clone() {
                     Page::Discover => self.load_shelves(),
                     Page::Search => self.update(Message::Search),
-                    Page::Library(Tab::Likes) => self.load_likes(),
-                    Page::Library(Tab::Playlists) => self.load_playlists(),
-                    Page::Library(Tab::Recent) => self.load_recent(),
-                    Page::Library(Tab::Downloads) => self.scan(),
+                    Page::Likes => self.load_likes(),
+                    Page::Playlists => self.load_playlists(),
+                    Page::Recent => self.load_recent(),
+                    Page::Downloads => self.scan(),
+                    Page::Library => {
+                        Task::batch([self.load_likes(), self.load_playlists(), self.load_recent()])
+                    }
                     Page::Playlist(urn) => self.load_playlist(urn),
                     Page::Profile | Page::Settings => {
                         Task::perform(self.backend.clone().me(), Message::Me)
@@ -1272,10 +1471,12 @@ impl App {
                 let waiting = self.player.phase == Phase::Loading && self.player.is_current(&urn);
                 match result {
                     Ok(audio) => {
+                        let peaks = self.measure(&urn, &audio);
                         self.player.fetched(&urn, Some(audio));
                         if let Some(load) = self.player.load(None).filter(|_| waiting) {
-                            return run(load);
+                            return Task::batch([run(load), peaks]);
                         }
+                        return peaks;
                     }
                     Err(error) => {
                         self.player.fetched(&urn, None);
@@ -1295,6 +1496,7 @@ impl App {
                 match result {
                     Ok(duration) => {
                         self.failures = 0;
+                        self.remember();
                         self.player.loaded(duration);
                         return self.prepare_next();
                     }
@@ -1320,6 +1522,13 @@ impl App {
                 }
             }
             Message::Artwork(key, art) => self.gallery.insert(key, art),
+            Message::Peaks(urn, peaks) => {
+                // The last few are enough: the current song, the next, and one step back.
+                if self.peaks.len() > 3 {
+                    self.peaks.remove(0);
+                }
+                self.peaks.extend(peaks.map(|peaks| (urn, peaks)));
+            }
 
             Message::Like(track) => {
                 if track.is_local() || self.user().is_none() {
@@ -1409,6 +1618,59 @@ impl App {
             }
             Message::Renamed(_, _, Err(error)) => self.failed(&error),
 
+            Message::ProfileName(text) => {
+                if let Some(Popup::Profile(name)) = &mut self.popup {
+                    *name = text;
+                }
+            }
+            Message::ProfileSave => {
+                let (Some(Popup::Profile(name)), Some(user)) = (self.popup.take(), self.user())
+                else {
+                    return Task::none();
+                };
+                let name = name.trim().to_owned();
+                if name.is_empty() || name == user.username {
+                    return Task::none();
+                }
+                // The address of the profile stays as it is.
+                let handle = user
+                    .permalink_url
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                return Task::perform(
+                    self.backend.clone().edit_profile(name, handle),
+                    Message::ProfileSaved,
+                );
+            }
+            Message::ProfileSaved(Ok(())) => {
+                self.say("Your profile is updated");
+                return Task::perform(self.backend.clone().me(), Message::Me);
+            }
+            Message::ProfileSaved(Err(error)) => self.failed(&error),
+            Message::ChoosePicture => {
+                return Task::perform(
+                    async {
+                        let file = rfd::AsyncFileDialog::new()
+                            .add_filter("Picture", &["jpg", "jpeg", "png"])
+                            .pick_file()
+                            .await?;
+                        Some(file.read().await)
+                    },
+                    Message::PictureChosen,
+                );
+            }
+            Message::PictureChosen(None) => {}
+            Message::PictureChosen(Some(picture)) => {
+                self.popup = None;
+                return Task::perform(
+                    self.backend.clone().set_picture(picture),
+                    Message::ProfileSaved,
+                );
+            }
+
             Message::Import => {
                 return Task::perform(
                     rfd::AsyncFileDialog::new()
@@ -1446,7 +1708,7 @@ impl App {
                 } else {
                     format!("Imported {count} tracks")
                 });
-                return self.go(Page::Library(Tab::Downloads));
+                return self.go(Page::Downloads);
             }
             Message::Imported(Err(error)) => self.say(format!("Import stopped: {error}")),
             Message::Scanned(tracks) => {
@@ -1574,6 +1836,18 @@ fn client(credentials: Credentials, secrets: &Secrets) -> Client {
         let secrets = Secrets {
             tokens: tokens.cloned(),
             ..base.clone()
+        };
+        if let Err(error) = secrets.save() {
+            tracing::warn!("keychain: {error}");
+        }
+    })
+}
+
+fn relay(session: Option<String>) -> Relay {
+    Relay::new(session, |session| {
+        let secrets = Secrets {
+            relay: session.map(str::to_owned),
+            ..Secrets::default()
         };
         if let Err(error) = secrets.save() {
             tracing::warn!("keychain: {error}");

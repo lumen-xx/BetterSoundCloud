@@ -1,4 +1,4 @@
-//! Cover images: download, decode, a blurred version for the background, and an accent colour.
+//! Cover images: download, decode, a blurred version for the background, and its colours.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
@@ -28,7 +28,8 @@ pub type Key = (String, Size);
 pub struct Art {
     pub cover: Handle,
     pub blur: Handle,
-    pub accent: Color,
+    /// Dark, middle and light, for the moving shapes behind the player.
+    pub tones: [Color; 3],
 }
 
 #[derive(Default)]
@@ -114,19 +115,19 @@ fn prepare(picture: DynamicImage, size: Size) -> Art {
         return Art {
             blur: cover.clone(),
             cover,
-            accent: Color::WHITE,
+            tones: crate::theme::TONES,
         };
     }
     let cover = picture
         .resize_to_fill(edge, edge, FilterType::Triangle)
         .to_rgba8();
     let tiny = image::imageops::resize(&cover, 48, 48, FilterType::Triangle);
-    let accent = accent(&tiny);
+    let tones = tones(&tiny);
     let blur = image::imageops::blur(&tiny, 5.0);
     Art {
         cover: handle(cover),
         blur: handle(blur),
-        accent,
+        tones,
     }
 }
 
@@ -135,23 +136,29 @@ fn handle(picture: RgbaImage) -> Handle {
     Handle::from_rgba(width, height, picture.into_raw())
 }
 
-/// The most colourful average hue, lifted so it reads on a dark background.
-fn accent(picture: &RgbaImage) -> Color {
-    let (mut sum, mut total) = ([0.0f32; 3], 0.0f32);
-    for pixel in picture.pixels() {
-        let rgb = [0, 1, 2].map(|channel| f32::from(pixel[channel]) / 255.0);
-        let high = rgb.iter().copied().fold(0.0, f32::max);
-        let low = rgb.iter().copied().fold(1.0, f32::min);
-        let weight = (high - low).powi(2) + 0.0001;
-        total += weight;
-        for channel in 0..3 {
-            sum[channel] += rgb[channel] * weight;
-        }
-    }
-    let mean = sum.map(|value| value / total);
-    let high = mean.iter().copied().fold(0.01, f32::max);
-    let [r, g, b] = mean.map(|value| (value / high * 0.85 + 0.12).min(1.0));
-    Color::from_rgb(r, g, b)
+fn brightness([r, g, b]: [f32; 3]) -> f32 {
+    r * 0.3 + g * 0.59 + b * 0.11
+}
+
+/// The cover's shadows, middle and lights, each brought to a brightness that layers well.
+fn tones(picture: &RgbaImage) -> [Color; 3] {
+    let mut pixels: Vec<[f32; 3]> = picture
+        .pixels()
+        .map(|pixel| [0, 1, 2].map(|channel| f32::from(pixel[channel]) / 255.0))
+        .collect();
+    pixels.sort_by(|a, b| brightness(*a).total_cmp(&brightness(*b)));
+    let part = (pixels.len() / 3).max(1);
+    let mut parts = pixels.chunks(part);
+    [0.16, 0.42, 0.74].map(|wanted| {
+        let part = parts.next().unwrap_or(&[[0.5; 3]]);
+        let mean = [0, 1, 2].map(|channel| {
+            part.iter().map(|pixel| pixel[channel]).sum::<f32>() / part.len() as f32 + 0.01
+        });
+        let gray = brightness(mean);
+        let [r, g, b] =
+            mean.map(|value| ((gray + (value - gray) * 1.35) / gray * wanted).clamp(0.0, 1.0));
+        Color::from_rgb(r, g, b)
+    })
 }
 
 #[cfg(test)]
@@ -159,13 +166,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_accent_is_bright_and_keeps_the_hue() {
-        let picture = RgbaImage::from_fn(8, 8, |x, _| match x {
-            0..4 => image::Rgba([10, 10, 10, 255]),
-            _ => image::Rgba([90, 10, 20, 255]),
-        });
-        let color = accent(&picture);
-        assert!(color.r > 0.9 && color.r > color.g + 0.3 && color.r > color.b + 0.3);
+    fn tones_go_from_dark_to_light_for_any_cover() {
+        for level in [0, 90, 255] {
+            let picture = RgbaImage::from_pixel(8, 8, image::Rgba([level, level / 2, 20, 255]));
+            let [dark, middle, light] =
+                tones(&picture).map(|color| brightness([color.r, color.g, color.b]));
+            assert!(dark < middle && middle < light, "{dark} {middle} {light}");
+        }
     }
 
     #[test]

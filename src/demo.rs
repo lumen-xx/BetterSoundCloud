@@ -264,7 +264,14 @@ pub fn tone(seed: u32, seconds: f32) -> Audio {
             * (-in_beat * 9.0).exp()
             * 0.34;
         let edge = (t * 4.0).min((seconds - t) * 4.0).clamp(0.0, 1.0);
-        let sample = (pad + pluck + kick) * edge;
+        // Verses, choruses and a break, eight bars each, so songs rise and fall.
+        let part = t / (beat * 32.0);
+        let level = |part: f32| [0.35, 0.6, 1.0, 0.55, 0.95, 0.25, 0.8, 1.0][part as usize % 8];
+        let blend = ((part.fract() - 0.92) / 0.08).max(0.0);
+        let loud = level(part) * (1.0 - blend) + level(part + 1.0) * blend;
+        let drums = ((loud - 0.3) * 2.5).clamp(0.0, 1.0);
+        let sway = 0.85 + 0.15 * (t * 0.9 + seed as f32).sin();
+        let sample = (pad * (0.5 + loud * 0.5) + pluck * loud + kick * drums) * sway * edge;
         wav.extend_from_slice(&((sample * 32_000.0) as i16).to_le_bytes());
     }
     wav.into()

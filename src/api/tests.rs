@@ -282,3 +282,115 @@ async fn limits_and_refusals_are_told_apart() {
     );
     assert_eq!(client.recent().await, Err(Error::Status(403)));
 }
+
+// The way without an API key
+
+use super::relay::Relay;
+
+fn relay(base: &str, session: Option<&str>) -> (Relay, Arc<StdMutex<Option<String>>>) {
+    let saved = Arc::new(StdMutex::new(session.map(str::to_owned)));
+    let store = saved.clone();
+    let relay = Relay::with_host(
+        base,
+        Duration::from_millis(5),
+        session.map(str::to_owned),
+        move |session| *store.lock().unwrap() = session.map(str::to_owned),
+    );
+    (relay, saved)
+}
+
+#[tokio::test]
+async fn relay_sign_in_opens_soundcloud_and_keeps_the_session() {
+    let polls = std::sync::atomic::AtomicU32::new(0);
+    let (base, log) = serve(move |request, _| match request.line.as_str() {
+        "GET /auth/login" => json(json!({
+            "url": "https://secure.soundcloud.com/authorize?a=1", "loginRequestId": "req 1"
+        })),
+        line if line.starts_with("GET /auth/login/status?id=req") => {
+            match polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => json(json!({"status": "pending", "step": null})),
+                1 => (503, Vec::new()),
+                _ => json(json!({"status": "completed", "sessionId": "s1"})),
+            }
+        }
+        "GET /me" => json(json!({"id": 1, "urn": "soundcloud:users:1", "username": "me"})),
+        line => panic!("unexpected {line}"),
+    })
+    .await;
+    let (relay, saved) = relay(&base, None);
+    let opened = StdMutex::new(Vec::new());
+    let user = relay
+        .sign_in_with(|link| {
+            opened.lock().unwrap().push(link.to_owned());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(user.username, "me");
+    assert_eq!(saved.lock().unwrap().as_deref(), Some("s1"));
+    assert_eq!(opened.lock().unwrap().len(), 1);
+    assert_eq!(count(&log, "GET /me"), 1);
+}
+
+#[tokio::test]
+async fn relay_refuses_a_foreign_sign_in_page() {
+    let (base, _) =
+        serve(|_, _| json(json!({"url": "https://phishing.test/", "loginRequestId": "x"}))).await;
+    let (relay, _) = relay(&base, None);
+    let result = relay.sign_in_with(|_| panic!("must not open")).await;
+    assert!(matches!(result, Err(Error::SignIn(_))));
+}
+
+#[tokio::test]
+async fn relay_renews_once_and_signs_out_when_that_fails() {
+    let (base, log) = serve(|request, _| match request.line.as_str() {
+        "POST /auth/soundcloud/refresh" => (200, b"{}".to_vec()),
+        _ => (401, b"{}".to_vec()),
+    })
+    .await;
+    let (relay, saved) = relay(&base, Some("s"));
+    assert_eq!(relay.me().await, Err(Error::SignedOut));
+    assert_eq!(count(&log, "POST /auth/soundcloud/refresh"), 1);
+    assert_eq!(*saved.lock().unwrap(), None);
+}
+
+#[tokio::test]
+async fn relay_lists_wait_for_the_first_copy_and_go_on_page_by_page() {
+    let asked = std::sync::atomic::AtomicU32::new(0);
+    let (base, _) = serve(move |request, _| {
+        let track =
+            |n: u32| json!({"id": n, "urn": format!("soundcloud:tracks:{n}"), "title": "t"});
+        if request.line.contains("page=1") {
+            return json(json!({"collection": [track(2)], "has_more": false}));
+        }
+        match asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => json(json!({"collection": [], "sync": {"status": "unhydrated"}})),
+            _ => json(json!({"collection": [track(1)], "has_more": true})),
+        }
+    })
+    .await;
+    let (relay, _) = relay(&base, Some("s"));
+    let first = relay.search("a b&c").await.unwrap();
+    assert_eq!(first.collection[0].urn, "soundcloud:tracks:1");
+    let second = relay.more(&first.next_href.unwrap()).await.unwrap();
+    assert_eq!(second.collection[0].urn, "soundcloud:tracks:2");
+    assert!(second.next_href.is_none());
+}
+
+#[tokio::test]
+async fn relay_audio_arrives_whole_and_reports_refusals() {
+    let (base, _) = serve(|request, own| match request.line.as_str() {
+        "GET /tracks/soundcloud%3Atracks%3A7/stream?quality=sq" => {
+            // The test server can't send headers, so the audio is answered directly.
+            assert!(own.starts_with("http"));
+            (200, vec![7; 5000])
+        }
+        _ => (403, Vec::new()),
+    })
+    .await;
+    let (relay, _) = relay(&base, Some("s"));
+    let audio = relay.audio("soundcloud:tracks:7", |_| ()).await.unwrap();
+    assert_eq!(audio.len(), 5000);
+    let refused = relay.audio("soundcloud:tracks:8", |_| ()).await;
+    assert_eq!(refused, Err(Error::Status(403)));
+}

@@ -1,6 +1,6 @@
 //! Tracks, covers and small pieces that several pages share.
 
-use iced::widget::{Column, button, column, container, image, row, space, text_input};
+use iced::widget::{Column, Row, button, column, container, image, row, space, stack, text_input};
 use iced::{Alignment, ContentFit, Element, Fill};
 use lucide_icons::Icon;
 
@@ -9,9 +9,11 @@ use crate::app::{App, List, Message, Popup};
 use crate::art::Size;
 use crate::player::Phase;
 use crate::theme::{
-    self, ACCENT, FAINT, LIKED, MUTED, TEXT, icon, icon_button, label, line, scrolled, sides,
-    strong,
+    self, ACCENT, FAINT, MUTED, TEXT, icon, icon_button, label, line, scrolled, sides, strong,
 };
+use crate::widgets::controls::{dancing, heart_shape, play_overlay};
+
+pub const TILE: f32 = 158.0;
 
 pub fn time(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
@@ -56,20 +58,42 @@ pub fn cover<'a>(app: &App, url: Option<&str>, edge: f32, radius: f32) -> Elemen
     }
 }
 
+/// A cover that shows a play button under the mouse, or that it is playing.
+fn playable<'a>(
+    app: &App,
+    url: Option<&str>,
+    edge: f32,
+    radius: f32,
+    current: bool,
+) -> Element<'a, Message> {
+    let picture = cover(app, url, edge, radius);
+    let shade = move |alpha| move |_: &iced::Theme| theme::filled(theme::black(alpha), radius);
+    if current {
+        let moving = app.player.phase == Phase::Playing;
+        let bars = dancing(moving, (edge * 0.5).min(54.0));
+        return stack![picture, container(bars).center(edge).style(shade(0.55))].into();
+    }
+    stack![picture, play_overlay(edge, radius)].into()
+}
+
 pub fn heart<'a>(app: &App, track: &Track, size: f32) -> Option<Element<'a, Message>> {
     if track.is_local() || app.user().is_none() {
         return None;
     }
     let liked = app.liked.contains(&track.urn);
     Some(
-        icon_button(Icon::Heart, size, if liked { LIKED } else { FAINT })
+        button(container(heart_shape(size, liked)).center(Fill))
+            .width(size + 14.0)
+            .height(size + 14.0)
+            .padding(0)
+            .style(|_, status| theme::ghost(status, 8.0))
             .on_press(Message::Like(track.clone()))
             .into(),
     )
 }
 
 pub fn main_button<'a>(text: &'a str, message: Message) -> Element<'a, Message> {
-    button(label(text, 13.0, iced::Color::WHITE).font(theme::MEDIUM))
+    button(label(text, 13.0, theme::ON_ACCENT).font(theme::MEDIUM))
         .on_press(message)
         .padding(sides(8.0, 15.0))
         .style(|_, status| theme::primary(status))
@@ -116,7 +140,7 @@ pub fn track_row<'a>(
         Access::Playable => None,
     };
     let content = row![
-        cover(app, track.artwork(), 42.0, 5.0),
+        playable(app, track.artwork(), 44.0, 4.0, current),
         column![
             line(track.title.as_str(), 13.5, color),
             line(track.artist(), 12.0, MUTED)
@@ -154,29 +178,96 @@ pub fn track_row<'a>(
         .into()
 }
 
-/// A cover with a title below, for the Discover page.
+/// A cover with a title below.
+fn card<'a>(
+    app: &'a App,
+    url: Option<&'a str>,
+    title: &'a str,
+    detail: String,
+    current: bool,
+    message: Message,
+) -> Element<'a, Message> {
+    let color = if current { ACCENT } else { TEXT };
+    let content = column![
+        playable(app, url, TILE, 6.0, current),
+        column![
+            container(
+                strong(title, 13.5)
+                    .color(color)
+                    .wrapping(iced::widget::text::Wrapping::None)
+            )
+            .width(Fill)
+            .clip(true),
+            line(detail, 12.5, MUTED),
+        ]
+        .spacing(3),
+    ]
+    .spacing(10)
+    .width(TILE);
+    button(content)
+        .on_press(message)
+        .padding(8)
+        .style(|_, _| button::Style::default())
+        .into()
+}
+
 pub fn tile<'a>(app: &'a App, track: &'a Track, play: Message) -> Element<'a, Message> {
     let current = app.player.phase != Phase::Idle && app.player.is_current(&track.urn);
-    button(
+    let artist = track.artist().to_owned();
+    card(app, track.artwork(), &track.title, artist, current, play)
+}
+
+pub fn playlist_tile<'a>(app: &'a App, playlist: &'a Playlist) -> Element<'a, Message> {
+    card(
+        app,
+        playlist.artwork_url.as_deref(),
+        &playlist.title,
+        count(playlist.track_count, "track"),
+        false,
+        Message::Go(crate::app::Page::Playlist(playlist.urn.clone())),
+    )
+}
+
+/// Empty shapes where songs will be.
+pub fn waiting_tiles<'a>() -> Element<'a, Message> {
+    let block = |width: f32, height: f32, radius: f32| {
+        container(space().width(width).height(height))
+            .style(move |_| theme::filled(theme::white(0.05), radius))
+    };
+    let tiles = (0..8).map(|_| {
         column![
-            cover(app, track.artwork(), 146.0, 9.0),
-            column![
-                line(
-                    track.title.as_str(),
-                    13.0,
-                    if current { ACCENT } else { TEXT }
-                ),
-                line(track.artist(), 12.0, MUTED),
-            ]
-            .spacing(3),
+            block(TILE, TILE, 6.0),
+            block(TILE * 0.8, 11.0, 4.0),
+            block(TILE * 0.5, 10.0, 4.0)
         ]
         .spacing(9)
-        .width(146),
-    )
-    .on_press(play)
-    .padding(8)
-    .style(|_, status| theme::ghost(status, 12.0))
-    .into()
+        .padding(8)
+        .into()
+    });
+    container(Row::with_children(tiles).spacing(8))
+        .width(Fill)
+        .clip(true)
+        .into()
+}
+
+pub fn waiting_rows<'a>() -> Element<'a, Message> {
+    let block = |width: f32, height: f32, alpha: f32| {
+        container(space().width(width).height(height))
+            .style(move |_| theme::filled(theme::white(alpha), 4.0))
+    };
+    let rows = (0..9u16).map(|index| {
+        let alpha = 0.06 - f32::from(index) * 0.006;
+        let width = 150.0 + f32::from(index * 37 % 90);
+        row![
+            block(44.0, 44.0, alpha),
+            column![block(width, 11.0, alpha), block(width * 0.6, 10.0, alpha)].spacing(9)
+        ]
+        .spacing(12)
+        .padding(sides(6.0, 8.0))
+        .align_y(Alignment::Center)
+        .into()
+    });
+    Column::with_children(rows).spacing(1).into()
 }
 
 pub fn track_menu<'a>(

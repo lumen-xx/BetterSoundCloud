@@ -1,30 +1,34 @@
 use iced::widget::{
-    Column, Row, button, canvas, column, container, image, row, scrollable, slider, space, stack,
-    text_input, toggler,
+    Column, Row, button, canvas, column, container, image, row, scrollable, space, stack,
+    text_input,
 };
 use iced::{Alignment, ContentFit, Element, Fill, Rectangle, Renderer, Theme, mouse};
 use lucide_icons::Icon;
 
 use super::{notice, padded, rows};
 use crate::api::auth::REDIRECT_URI;
-use crate::api::model::Playlist;
-use crate::app::{App, List, Message, Page, Popup, Remote, Session, Tab};
+use crate::app::{App, List, Message, Page, Popup, Remote, Session};
 use crate::art::Size;
 use crate::store::Equalizer;
-use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, line, sides, strong};
+use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, sides, strong};
 use crate::updater;
+use crate::widgets::controls;
 
 const API_KEYS: &str = "https://soundcloud.com/you/apps";
+const SERVER_OWNER: &str = "https://github.com/zxcloli666/SoundCloud-Desktop";
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let connected = app.user().is_some();
     match &app.page {
         Page::Settings => settings(app),
-        Page::Library(Tab::Downloads) => library(app, Tab::Downloads),
+        Page::Downloads => downloads(app),
         _ if !connected => connect(app),
+        Page::Likes => likes(app),
         Page::Discover => discover(app),
+        Page::Library => library(app),
+        Page::Playlists => playlists(app),
+        Page::Recent => recent(app),
         Page::Search => search(app),
-        Page::Library(tab) => library(app, *tab),
         Page::Playlist(urn) => playlist(app, urn),
         Page::Profile => profile(app),
     }
@@ -38,7 +42,7 @@ fn remote<'a, T>(
     show: impl FnOnce(&'a T) -> Element<'a, Message>,
 ) -> Element<'a, Message> {
     match value {
-        Remote::Idle | Remote::Loading => notice(Icon::RefreshCw, "Loading…", ""),
+        Remote::Idle | Remote::Loading => rows::waiting_rows(),
         Remote::Failed(reason) => column![
             notice(Icon::CircleAlert, "That didn't work", reason),
             container(rows::plain_button("Try again", Message::Refresh)).center_x(Fill),
@@ -50,16 +54,18 @@ fn remote<'a, T>(
 }
 
 fn connect(app: &App) -> Element<'_, Message> {
-    let waiting = |title, detail, button| {
-        column![
-            notice(Icon::RefreshCw, title, detail),
+    let waiting = |glyph, title, detail, button| {
+        container(column![
+            notice(glyph, title, detail),
             container(button).center_x(Fill)
-        ]
+        ])
+        .center_y(Fill)
         .into()
     };
     match &app.session {
         Session::Connecting => {
             return waiting(
+                Icon::Globe,
                 "Connecting to SoundCloud…",
                 "If a browser window opened, finish signing in there and come back.",
                 rows::plain_button("Cancel", Message::CancelConnect),
@@ -67,112 +73,374 @@ fn connect(app: &App) -> Element<'_, Message> {
         }
         Session::Unreachable(reason) => {
             return waiting(
-                "You're offline",
+                Icon::WifiOff,
+                "SoundCloud can't be reached",
                 reason.as_str(),
                 rows::plain_button("Try again", Message::Reconnect),
             );
         }
         _ => {}
     }
-    let field = |hint, value, message: fn(String) -> Message, secure| {
-        text_input(hint, value)
-            .on_input(message)
-            .on_submit(Message::Connect)
-            .secure(secure)
-            .size(14)
-            .padding(11)
-            .style(theme::field)
-    };
-    let steps = column![
-        label("1.  Open your SoundCloud apps and create one. SoundCloud requires Artist Pro for this.", 13.0, MUTED),
-        label(format!("2.  Set its redirect URI to {REDIRECT_URI}"), 13.0, MUTED),
-        label("3.  Paste its client ID and client secret here. They stay in your system keychain.", 13.0, MUTED),
-    ]
-    .spacing(7);
-    padded(
+    let wide = |button| container(button).center_x(Fill);
+    let mut card = column![
+        container(icon(Icon::Heart, 26.0, theme::ON_ACCENT))
+            .center(64)
+            .style(|_| theme::badge(18.0)),
+        column![
+            strong("Your SoundCloud, right here", 25.0),
+            label("Likes, playlists, search and new music.", 14.0, MUTED),
+        ]
+        .spacing(7)
+        .align_x(Alignment::Center),
+        rows::main_button("Sign in with SoundCloud", Message::SignIn),
         container(
             column![
-                strong("Connect SoundCloud", 24.0),
+                strong("Good to know", 12.5),
                 label(
-                    "See your likes and playlists, search, and discover new music.",
-                    14.0,
+                    "You enter your password on soundcloud.com, never in this app. The sign-in then runs through the servers of SoundCloud Desktop, an open source project by zxcloli666. They can use your account while you are connected, and they see what you play here.",
+                    12.5,
+                    MUTED
+                )
+                .line_height(1.5),
+                button(label("About that project", 12.5, TEXT))
+                    .on_press(Message::OpenLink(SERVER_OWNER.into()))
+                    .padding(0)
+                    .style(|_, _| button::Style::default()),
+            ]
+            .spacing(6)
+        )
+        .padding(16)
+        .width(Fill)
+        .style(theme::card),
+    ]
+    .spacing(22)
+    .align_x(Alignment::Center)
+    .max_width(470);
+    if app.key_form {
+        let field = |hint, value, message: fn(String) -> Message, secure| {
+            text_input(hint, value)
+                .on_input(message)
+                .on_submit(Message::Connect)
+                .secure(secure)
+                .size(14)
+                .padding(11)
+                .style(theme::field)
+        };
+        let credentials = &app.credentials;
+        card = card.push(
+            column![
+                label(
+                    "1.  Create an app on SoundCloud. This needs Artist Pro.",
+                    13.0,
                     MUTED
                 ),
-                space().height(2),
-                steps,
-                rows::plain_button(
-                    "Open my SoundCloud apps",
-                    Message::OpenLink(API_KEYS.into())
+                label(
+                    format!("2.  Set its redirect URI to {REDIRECT_URI}"),
+                    13.0,
+                    MUTED
+                ),
+                label(
+                    "3.  Paste its keys. They stay in your system keychain.",
+                    13.0,
+                    MUTED
                 ),
                 field(
                     "Client ID",
-                    &app.credentials.client_id,
+                    &credentials.client_id,
                     Message::ClientId,
                     false
                 ),
                 field(
                     "Client secret",
-                    &app.credentials.client_secret,
+                    &credentials.client_secret,
                     Message::ClientSecret,
                     true
                 ),
-                rows::main_button("Connect with SoundCloud", Message::Connect),
-                label(
-                    "Your own audio files work without an account, in Downloads.",
-                    12.0,
-                    FAINT
-                ),
+                row![
+                    rows::plain_button(
+                        "Open my SoundCloud apps",
+                        Message::OpenLink(API_KEYS.into())
+                    ),
+                    space::horizontal(),
+                    rows::main_button("Connect", Message::Connect),
+                ],
             ]
-            .spacing(14)
-            .padding(30)
-            .max_width(560),
-        )
-        .style(theme::card)
-        .center_x(Fill),
-    )
+            .spacing(11),
+        );
+    } else {
+        card = card.push(wide(rows::plain_button(
+            "Use my own API key instead",
+            Message::KeyForm,
+        )));
+    }
+    padded(container(card).center_x(Fill).padding(sides(24.0, 0.0)))
 }
 
+// Pieces the pages are made of
+
+/// The top of a page about one list of songs.
+fn header<'a>(
+    picture: Element<'a, Message>,
+    kind: &'a str,
+    title: &'a str,
+    detail: String,
+    tools: Option<Row<'a, Message>>,
+) -> Element<'a, Message> {
+    row![
+        picture,
+        column![
+            label(kind, 12.5, MUTED).font(theme::MEDIUM),
+            strong(title, 34.0),
+            label(detail, 13.0, MUTED),
+            space().height(6),
+            tools.map(|tools| tools.align_y(Alignment::Center)),
+        ]
+        .spacing(5),
+    ]
+    .spacing(24)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn badge<'a>(glyph: Icon) -> Element<'a, Message> {
+    container(icon(glyph, 46.0, theme::ON_ACCENT))
+        .center(140)
+        .style(|_| theme::badge(8.0))
+        .into()
+}
+
+fn play_buttons<'a>(list: List) -> Row<'a, Message> {
+    row![
+        rows::main_button("Play", Message::PlayAll(list.clone(), false)),
+        rows::plain_button("Shuffle", Message::PlayAll(list, true)),
+    ]
+    .spacing(8)
+}
+
+fn more<'a>(available: bool, message: Message) -> Option<Element<'a, Message>> {
+    available.then(|| {
+        container(rows::plain_button("Show more", message))
+            .center_x(Fill)
+            .padding(14)
+            .into()
+    })
+}
+
+/// A row of covers with arrows; `slot` tells the shelves of a page apart.
+fn shelf<'a>(
+    slot: usize,
+    title: &'a str,
+    all: Option<Page>,
+    tiles: Vec<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let arrow = |glyph, by| icon_button(glyph, 16.0, MUTED).on_press(Message::Slide(slot, by));
+    let heading = row![
+        container(strong(title, 20.0).wrapping(iced::widget::text::Wrapping::None))
+            .width(Fill)
+            .clip(true),
+        all.map(|page| {
+            button(label("Show all", 12.5, MUTED).font(theme::MEDIUM))
+                .on_press(Message::Go(page))
+                .padding(sides(6.0, 10.0))
+                .style(|_, status| theme::ghost(status, 100.0))
+        }),
+        (tiles.len() > 3).then(|| {
+            row![
+                arrow(Icon::ChevronLeft, -1.0),
+                arrow(Icon::ChevronRight, 1.0)
+            ]
+        }),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center)
+    .padding(sides(0.0, 8.0));
+    // Room above, so a lifted cover isn't cut off.
+    let tiles = scrollable(
+        Row::with_children(tiles)
+            .spacing(8)
+            .padding(iced::Padding::ZERO.top(6.0).bottom(8.0)),
+    )
+    .id(iced::widget::Id::from(shelf_id(slot)))
+    .direction(scrollable::Direction::Horizontal(
+        scrollable::Scrollbar::new().width(0).scroller_width(0),
+    ))
+    .width(Fill);
+    column![heading, tiles].spacing(4).into()
+}
+
+pub fn shelf_id(slot: usize) -> String {
+    format!("shelf-{slot}")
+}
+
+fn title<'a>(text: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message> {
+    container(strong(text, 30.0))
+        .padding(sides(0.0, 8.0))
+        .into()
+}
+
+// Pages
+
 fn discover(app: &App) -> Element<'_, Message> {
-    let shelves = app.shelves.iter().enumerate().filter_map(|(index, shelf)| {
-        let content: Element<'_, Message> = match &shelf.tracks {
-            Remote::Ready(tracks) if tracks.is_empty() => return None,
+    let shelves = app.shelves.iter().enumerate().filter_map(|(index, entry)| {
+        let failed = |reason| -> Element<'_, Message> {
+            container(label(reason, 13.0, MUTED))
+                .padding(sides(16.0, 8.0))
+                .into()
+        };
+        match &entry.tracks {
+            Remote::Ready(tracks) if tracks.is_empty() => None,
             Remote::Ready(tracks) => {
                 let tiles = tracks.iter().enumerate().map(|(at, track)| {
                     rows::tile(app, track, Message::Play(List::Shelf(index), at))
                 });
-                scrollable(Row::with_children(tiles).spacing(4).padding(iced::Padding {
-                    bottom: 8.0,
-                    ..iced::Padding::ZERO
-                }))
-                .direction(scrollable::Direction::Horizontal(
-                    scrollable::Scrollbar::new().width(4).scroller_width(4),
-                ))
-                .style(|theme, status| {
-                    let mut style = scrollable::default(theme, status);
-                    style.horizontal_rail.background = None;
-                    style.horizontal_rail.scroller.background = match status {
-                        scrollable::Status::Active { .. } => theme::white(0.0),
-                        _ => theme::white(0.18),
-                    }
-                    .into();
-                    style
-                })
-                .into()
+                Some(shelf(index, &entry.title, None, tiles.collect()))
             }
-            Remote::Failed(reason) => container(label(reason.as_str(), 13.0, MUTED))
-                .padding(sides(16.0, 8.0))
+            Remote::Failed(reason) => Some(
+                column![
+                    container(strong(entry.title.as_str(), 20.0)).padding(sides(0.0, 8.0)),
+                    failed(reason.as_str())
+                ]
                 .into(),
-            _ => container(label("Loading…", 13.0, FAINT))
-                .padding(sides(80.0, 8.0))
+            ),
+            _ => Some(
+                column![
+                    container(strong(entry.title.as_str(), 20.0)).padding(sides(0.0, 8.0)),
+                    rows::waiting_tiles()
+                ]
+                .spacing(10)
                 .into(),
-        };
-        let title = container(strong(shelf.title.as_str(), 17.0)).padding(sides(0.0, 8.0));
-        Some(column![title, content].spacing(8).into())
+            ),
+        }
     });
-    if app.shelves.is_empty() {
-        return notice(Icon::Compass, "Loading…", "");
-    }
-    padded(Column::with_children(shelves).spacing(24))
+    let shelves: Vec<Element<'_, Message>> = match app.shelves.is_empty() {
+        true => vec![rows::waiting_tiles(), rows::waiting_tiles()],
+        false => shelves.collect(),
+    };
+    padded(
+        column![
+            title("Discover"),
+            Column::with_children(shelves).spacing(26)
+        ]
+        .spacing(20),
+    )
+}
+
+fn library(app: &App) -> Element<'_, Message> {
+    let songs = |slot, name, page, list: List| {
+        let tiles: Vec<_> = app
+            .list(&list)
+            .iter()
+            .take(20)
+            .enumerate()
+            .map(|(at, track)| rows::tile(app, track, Message::Play(list.clone(), at)))
+            .collect();
+        (!tiles.is_empty()).then(|| shelf(slot, name, Some(page), tiles))
+    };
+    let playlists: Vec<_> = app
+        .playlists
+        .ready()
+        .into_iter()
+        .flatten()
+        .map(|playlist| rows::playlist_tile(app, playlist))
+        .collect();
+    let shelves: Vec<Element<'_, Message>> = [
+        songs(0, "Recently played", Page::Recent, List::Recent),
+        (!playlists.is_empty())
+            .then(|| shelf(1, "Your playlists", Some(Page::Playlists), playlists)),
+        songs(2, "Songs you like", Page::Likes, List::Likes),
+        songs(3, "On this computer", Page::Downloads, List::Downloads),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let loading = [&app.likes, &app.recent]
+        .iter()
+        .any(|list| matches!(list, Remote::Loading));
+    let content: Element<'_, Message> = match (shelves.is_empty(), loading) {
+        (true, true) => rows::waiting_tiles(),
+        (true, false) => notice(
+            Icon::Library,
+            "Your library is empty",
+            "Songs you like, playlists and imported files show up here.",
+        ),
+        _ => Column::with_children(shelves).spacing(26).into(),
+    };
+    padded(column![title("Library"), content].spacing(20))
+}
+
+fn likes(app: &App) -> Element<'_, Message> {
+    let count = app.user().map_or(0, |user| {
+        user.public_favorites_count
+            .max(app.list(&List::Likes).len() as u64)
+    });
+    let list = remote(
+        &app.likes,
+        Vec::is_empty,
+        (
+            "No liked songs yet",
+            "Songs you like on SoundCloud show up here.",
+        ),
+        |_| {
+            column![
+                rows::tracks(app, List::Likes, None),
+                more(app.likes_next.is_some(), Message::MoreLikes)
+            ]
+            .into()
+        },
+    );
+    let header = header(
+        badge(Icon::Heart),
+        "Your collection",
+        "Liked songs",
+        rows::count(count, "song"),
+        Some(play_buttons(List::Likes)),
+    );
+    padded(column![header, list].spacing(26))
+}
+
+fn recent(app: &App) -> Element<'_, Message> {
+    let list = remote(
+        &app.recent,
+        Vec::is_empty,
+        ("Nothing played yet", "Songs you listen to show up here."),
+        |_| rows::tracks(app, List::Recent, None),
+    );
+    let header = header(
+        badge(Icon::History),
+        "Your collection",
+        "Recently played",
+        rows::count(app.list(&List::Recent).len() as u64, "song"),
+        Some(play_buttons(List::Recent)),
+    );
+    padded(column![header, list].spacing(26))
+}
+
+fn playlists(app: &App) -> Element<'_, Message> {
+    let grid = remote(
+        &app.playlists,
+        Vec::is_empty,
+        (
+            "No playlists yet",
+            "Create one above, or add a song to a new one from its menu.",
+        ),
+        |playlists| {
+            let tiles = playlists
+                .iter()
+                .map(|playlist| rows::playlist_tile(app, playlist));
+            Row::with_children(tiles)
+                .spacing(8)
+                .wrap()
+                .vertical_spacing(14)
+                .into()
+        },
+    );
+    let top = row![
+        title("Playlists"),
+        space::horizontal(),
+        container(rows::new_playlist(app, None)).max_width(340),
+    ]
+    .align_y(Alignment::Center);
+    padded(column![top, grid].spacing(20))
 }
 
 fn search(app: &App) -> Element<'_, Message> {
@@ -191,182 +459,62 @@ fn search(app: &App) -> Element<'_, Message> {
             .into()
         },
     );
-    padded(
-        column![
-            strong(format!("Results for “{}”", app.searched), 22.0),
-            list
-        ]
-        .spacing(16),
-    )
-}
-
-fn more<'a>(available: bool, message: Message) -> Option<Element<'a, Message>> {
-    available.then(|| {
-        container(rows::plain_button("Show more", message))
-            .center_x(Fill)
-            .padding(14)
-            .into()
-    })
-}
-
-fn play_buttons<'a>(list: List) -> Row<'a, Message> {
-    row![
-        rows::main_button("Play", Message::PlayAll(list.clone(), false)),
-        rows::plain_button("Shuffle", Message::PlayAll(list, true)),
-    ]
-    .spacing(8)
-}
-
-fn library(app: &App, tab: Tab) -> Element<'_, Message> {
-    let connected = app.user().is_some();
-    let tabs = [
-        (Tab::Likes, "Liked songs"),
-        (Tab::Playlists, "Playlists"),
-        (Tab::Downloads, "Downloads"),
-        (Tab::Recent, "Recently played"),
-    ]
-    .into_iter()
-    .map(|(to, name)| {
-        let selected = to == tab;
-        button(label(name, 13.0, if selected { TEXT } else { MUTED }).font(theme::MEDIUM))
-            .on_press(Message::Go(Page::Library(to)))
-            .padding(sides(7.0, 12.0))
-            .style(move |_, status| theme::row_button(status, selected))
-            .into()
-    });
-    let buttons = match tab {
-        Tab::Likes => Some(play_buttons(List::Likes)),
-        Tab::Downloads => Some(
-            if app.downloads.is_empty() {
-                Row::new()
-            } else {
-                play_buttons(List::Downloads)
-            }
-            .push(icon_button(Icon::FolderOpen, 15.0, MUTED).on_press(Message::OpenFolder))
-            .align_y(Alignment::Center),
-        ),
-        _ => None,
-    };
-    let content = match tab {
-        Tab::Likes => remote(
-            &app.likes,
-            Vec::is_empty,
-            (
-                "No liked songs yet",
-                "Songs you like on SoundCloud show up here.",
-            ),
-            |_| {
-                column![
-                    rows::tracks(app, List::Likes, None),
-                    more(app.likes_next.is_some(), Message::MoreLikes)
-                ]
-                .into()
-            },
-        ),
-        Tab::Recent => remote(
-            &app.recent,
-            Vec::is_empty,
-            (
-                "Nothing played recently",
-                "Your listening history on SoundCloud shows up here.",
-            ),
-            |_| rows::tracks(app, List::Recent, None),
-        ),
-        Tab::Playlists => column![
-            container(rows::new_playlist(app, None)).max_width(380),
-            remote(
-                &app.playlists,
-                Vec::is_empty,
-                (
-                    "No playlists yet",
-                    "Create one above, or add a song to a new one from its menu."
-                ),
-                |playlists| playlist_grid(app, playlists),
-            ),
-        ]
-        .spacing(16)
-        .into(),
-        Tab::Downloads => downloads(app),
-    };
-    let heading = if connected || tab != Tab::Downloads {
-        "Library"
-    } else {
-        "Downloads"
-    };
-    padded(
-        column![
-            strong(heading, 22.0),
-            row![
-                Row::with_children(tabs).spacing(4),
-                space::horizontal(),
-                buttons
-            ]
-            .align_y(Alignment::Center),
-            content,
-        ]
-        .spacing(16),
-    )
-}
-
-fn playlist_grid<'a>(app: &'a App, playlists: &'a [Playlist]) -> Element<'a, Message> {
-    let tiles = playlists.iter().map(|playlist| {
-        button(
-            column![
-                rows::cover(app, playlist.artwork_url.as_deref(), 146.0, 9.0),
-                column![
-                    line(playlist.title.as_str(), 13.0, TEXT),
-                    label(rows::count(playlist.track_count, "track"), 12.0, MUTED),
-                ]
-                .spacing(3),
-            ]
-            .spacing(9)
-            .width(146),
-        )
-        .on_press(Message::Go(Page::Playlist(playlist.urn.clone())))
-        .padding(8)
-        .style(|_, status| theme::ghost(status, 12.0))
-        .into()
-    });
-    Row::with_children(tiles)
-        .spacing(4)
-        .wrap()
-        .vertical_spacing(8)
-        .into()
+    padded(column![title(format!("“{}”", app.searched)), list].spacing(18))
 }
 
 fn downloads(app: &App) -> Element<'_, Message> {
+    let empty = app.downloads.is_empty();
     let zone = button(
         stack![
             canvas(Dashes).width(Fill).height(Fill),
             container(
                 column![
-                    icon(Icon::Upload, 26.0, MUTED),
-                    strong("Drop music here", 16.0),
+                    icon(Icon::Upload, 24.0, theme::ACCENT),
+                    strong("Drop music here", 15.0),
                     label(
                         "MP3, M4A, FLAC, OGG or WAV — or click to choose files",
                         12.5,
                         MUTED
                     ),
                 ]
-                .spacing(9)
+                .spacing(8)
                 .align_x(Alignment::Center),
             )
             .center(Fill),
         ]
-        .height(150),
+        .height(if empty { 220 } else { 118 }),
     )
     .on_press(Message::Import)
     .padding(0)
     .width(Fill)
     .style(|_, status| theme::ghost(status, 12.0));
-    let hint = "Songs an artist offers for download open on SoundCloud from a track's menu. Import the file here to keep it in your library.";
-    column![
-        zone,
-        label(hint, 12.0, FAINT),
-        rows::tracks(app, List::Downloads, None)
-    ]
-    .spacing(14)
-    .into()
+    let hint = "When an artist offers a download, the song's menu opens it on SoundCloud. Drop the file here to keep it in your library.";
+    let tools = if empty {
+        Row::new()
+    } else {
+        play_buttons(List::Downloads)
+    }
+    .push(icon_button(Icon::FolderOpen, 16.0, MUTED).on_press(Message::OpenFolder));
+    let header = header(
+        badge(Icon::Download),
+        "On this computer",
+        "Downloads",
+        if empty {
+            "No songs yet".into()
+        } else {
+            rows::count(app.downloads.len() as u64, "song")
+        },
+        Some(tools),
+    );
+    padded(
+        column![
+            header,
+            zone,
+            label(hint, 12.0, FAINT),
+            rows::tracks(app, List::Downloads, None)
+        ]
+        .spacing(18),
+    )
 }
 
 /// The dashed outline of the drop zone.
@@ -429,29 +577,22 @@ fn playlist<'a>(app: &'a App, urn: &'a str) -> Element<'a, Message> {
         .push((!playlist.permalink_url.is_empty()).then(|| {
             icon_button(Icon::ExternalLink, 15.0, MUTED)
                 .on_press(Message::OpenLink(playlist.permalink_url.clone()))
-        }))
-        .align_y(Alignment::Center);
-    let header = row![
-        rows::cover(app, playlist.artwork_url.as_deref(), 132.0, 12.0),
-        column![
-            label(kind, 12.0, MUTED),
-            strong(playlist.title.as_str(), 28.0),
-            label(rows::count(playlist.track_count, "track"), 13.0, MUTED),
-            space().height(4),
-            tools,
-        ]
-        .spacing(6),
-    ]
-    .spacing(22)
-    .align_y(Alignment::Center);
+        }));
+    let header = header(
+        rows::cover(app, playlist.artwork_url.as_deref(), 140.0, 8.0),
+        kind,
+        &playlist.title,
+        rows::count(playlist.track_count, "track"),
+        Some(tools),
+    );
     let nothing = ("This playlist is empty", "Add songs from any song's menu.");
     let content = match app.playlist_tracks.get(urn) {
         Some(tracks) => remote(tracks, Vec::is_empty, nothing, |_| {
             rows::tracks(app, list, Some(playlist))
         }),
-        None => notice(Icon::RefreshCw, "Loading…", ""),
+        None => rows::waiting_rows(),
     };
-    padded(column![header, content].spacing(22))
+    padded(column![header, content].spacing(26))
 }
 
 fn profile(app: &App) -> Element<'_, Message> {
@@ -482,11 +623,16 @@ fn profile(app: &App) -> Element<'_, Message> {
     let number = |value, name| {
         column![strong(rows::short(value), 18.0), label(name, 12.0, MUTED)].spacing(2)
     };
-    let header = row![
+    let edit = if app.can_edit_profile() {
+        Message::Popup(Popup::Profile(user.username.clone()))
+    } else {
+        Message::OpenLink(user.permalink_url.clone())
+    };
+    let words = row![
         picture,
         column![
-            strong(user.username.as_str(), 28.0),
-            (!place.is_empty()).then(|| label(place.join("  ·  "), 13.0, MUTED)),
+            strong(user.username.as_str(), 34.0),
+            (!place.is_empty()).then(|| label(place.join("  ·  "), 13.0, theme::white(0.7))),
             row![
                 number(user.followers_count, "Followers"),
                 number(user.followings_count, "Following"),
@@ -499,20 +645,44 @@ fn profile(app: &App) -> Element<'_, Message> {
     ]
     .spacing(26)
     .align_y(Alignment::Center);
+    // The picture, blurred, behind itself.
+    let backdrop: Element<'_, Message> =
+        match app.gallery.get(user.avatar_url.as_deref(), Size::Large) {
+            Some(art) => image(art.blur.clone())
+                .width(Fill)
+                .height(Fill)
+                .content_fit(ContentFit::Cover)
+                .border_radius(14.0)
+                .opacity(0.55f32)
+                .into(),
+            None => space().width(Fill).height(Fill).into(),
+        };
+    let header = stack![
+        backdrop,
+        container(words)
+            .padding(sides(0.0, 30.0))
+            .center_y(Fill)
+            .width(Fill)
+            .style(|_| theme::filled(theme::black(0.28), 14.0)),
+    ]
+    .height(200);
     let edit = column![
         row![
-            rows::main_button(
-                "Edit profile",
+            rows::main_button("Edit profile", edit),
+            rows::plain_button(
+                "Open on SoundCloud",
                 Message::OpenLink(user.permalink_url.clone())
             ),
             rows::plain_button("Disconnect", Message::Disconnect),
         ]
         .spacing(8),
-        label(
-            "Editing opens your profile on SoundCloud. Changes show here when you come back.",
-            12.0,
-            FAINT
-        ),
+        (!app.can_edit_profile()).then(|| {
+            label(
+                "Editing opens your profile on SoundCloud. Changes show here when you come back.",
+                12.0,
+                FAINT,
+            )
+        }),
     ]
     .spacing(9);
     let tracks = remote(
@@ -529,7 +699,7 @@ fn profile(app: &App) -> Element<'_, Message> {
             header,
             about.map(|text| container(label(text, 14.0, MUTED).line_height(1.5)).max_width(620)),
             edit,
-            strong("Your tracks", 17.0),
+            strong("Your tracks", 20.0),
             tracks,
         ]
         .spacing(20),
@@ -555,8 +725,8 @@ fn settings(app: &App) -> Element<'_, Message> {
     }
     fn section<'a>(title: &'a str, content: Column<'a, Message>) -> Element<'a, Message> {
         column![
-            strong(title, 15.0),
-            container(content.spacing(18))
+            container(strong(title, 14.0)).padding(sides(0.0, 4.0)),
+            container(content.spacing(20))
                 .padding(18)
                 .width(Fill)
                 .style(theme::card)
@@ -564,7 +734,7 @@ fn settings(app: &App) -> Element<'_, Message> {
         .spacing(10)
         .into()
     }
-    let switch = |on, message: fn(bool) -> Message| toggler(on).on_toggle(message).size(20);
+    let switch = |on, message: fn(bool) -> Message| controls::switch(on, message);
 
     let crossfade = row![
         label(
@@ -576,10 +746,16 @@ fn settings(app: &App) -> Element<'_, Message> {
             13.0,
             MUTED,
         ),
-        slider(0.0..=10.0, settings.crossfade, Message::Crossfade)
-            .step(1.0)
-            .width(150)
-            .style(|_, status| theme::track_slider(status, theme::ACCENT)),
+        controls::slider(
+            0.0..=10.0,
+            settings.crossfade,
+            1.0,
+            true,
+            theme::ACCENT,
+            190,
+            Message::Crossfade,
+            None,
+        ),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
@@ -635,7 +811,7 @@ fn settings(app: &App) -> Element<'_, Message> {
     padded(
         container(
             column![
-                strong("Settings", 22.0),
+                strong("Settings", 30.0),
                 section("Account", column![account]),
                 section(
                     "Playback",
@@ -721,7 +897,7 @@ fn settings(app: &App) -> Element<'_, Message> {
                     FAINT
                 ),
             ]
-            .spacing(22)
+            .spacing(24)
             .max_width(680),
         )
         .center_x(Fill),

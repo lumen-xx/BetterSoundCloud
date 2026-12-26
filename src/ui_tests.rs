@@ -4,7 +4,7 @@ use iced_test::simulator::{Simulator, simulator};
 
 use crate::api::Error;
 use crate::api::model::{Access, Page as Batch};
-use crate::app::{App, Launch, List, Message, Page, Popup, Session, Tab};
+use crate::app::{App, Launch, List, Message, Page, Popup, Session};
 use crate::player::Phase;
 use crate::{demo, views};
 
@@ -49,12 +49,16 @@ fn shows(app: &App, text: &str) -> bool {
 #[tokio::test]
 async fn the_sidebar_leads_to_every_page() {
     let mut app = demo_app();
-    click(&mut app, "Library");
-    assert_eq!(app.page, Page::Library(Tab::Likes));
+    click(&mut app, "Likes");
+    assert_eq!(app.page, Page::Likes);
     assert!(shows(&app, "Night Bus Home"));
-    assert!(!shows(&app, "Focus"));
+    click(&mut app, "Discover");
+    assert_eq!(app.page, Page::Discover);
+    click(&mut app, "Library");
+    assert_eq!(app.page, Page::Library);
+    assert!(shows(&app, "Songs you like"));
     click(&mut app, "Playlists");
-    assert_eq!(app.page, Page::Library(Tab::Playlists));
+    assert_eq!(app.page, Page::Playlists);
     click(&mut app, "Focus");
     assert!(matches!(app.page, Page::Playlist(_)));
     click(&mut app, "Profile");
@@ -64,7 +68,7 @@ async fn the_sidebar_leads_to_every_page() {
     drop(app.update(Message::Back));
     assert_eq!(app.page, Page::Profile);
     drop(app.update(Message::Forward));
-    assert_eq!(app.page, Page::Library(Tab::Downloads));
+    assert_eq!(app.page, Page::Downloads);
     click(&mut app, "Settings");
     assert_eq!(app.page, Page::Settings);
 }
@@ -72,7 +76,7 @@ async fn the_sidebar_leads_to_every_page() {
 #[tokio::test]
 async fn clicking_a_song_plays_its_list() {
     let mut app = demo_app();
-    click(&mut app, "Library");
+    click(&mut app, "Likes");
     click(&mut app, "Glass Harbour");
     assert_eq!(app.player.queue.current().unwrap().title, "Glass Harbour");
     assert_eq!(app.player.phase, Phase::Loading);
@@ -90,8 +94,12 @@ async fn buttons_inside_a_row_do_not_play_it() {
         Message::Play(List::Likes, 0),
         menu,
     ));
-    let heart = char::from(lucide_icons::Icon::Heart).to_string();
-    ui.click(heart.as_str()).unwrap();
+    // Left of the length and the menu, at the end of the row.
+    ui.point_at(iced::Point::new(
+        1024.0 - 8.0 - 29.0 - 12.0 - 46.0 - 12.0 - 14.0,
+        28.0,
+    ));
+    ui.simulate(iced_test::simulator::click());
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(
         matches!(messages.as_slice(), [Message::Like(liked)] if *liked == track),
@@ -140,7 +148,7 @@ async fn sign_in_can_be_cancelled_and_offline_can_be_retried() {
     let mut app = demo_app();
     app.session = Session::Connecting;
     click(&mut app, "Cancel");
-    assert!(shows(&app, "Connect with SoundCloud"));
+    assert!(shows(&app, "Sign in with SoundCloud"));
     drop(app.update(Message::Connected(Err(Error::Network("down".into())))));
     click(&mut app, "Try again");
     assert!(matches!(app.session, Session::Connecting));
@@ -151,7 +159,7 @@ async fn an_expired_sign_in_returns_to_the_connect_page() {
     let mut app = demo_app();
     drop(app.update(Message::Me(Err(Error::SignedOut))));
     assert!(app.user().is_none());
-    assert!(shows(&app, "Connect SoundCloud"));
+    assert!(shows(&app, "Sign in with SoundCloud"));
     click(&mut app, "Downloads");
     assert!(shows(&app, "Drop music here"));
 }
@@ -189,6 +197,7 @@ async fn every_page_and_popup_draws_in_the_smallest_window() {
         for popup in [
             Popup::Track(track.clone(), Some(playlist.clone())),
             Popup::Rename(playlist.clone(), "x".into()),
+            Popup::Profile("x".into()),
         ] {
             drop(app.update(Message::Popup(popup)));
             ui(&app).snapshot(&crate::theme::app()).unwrap();
@@ -197,4 +206,64 @@ async fn every_page_and_popup_draws_in_the_smallest_window() {
     drop(app.update(Message::ToggleNowPlaying));
     app.now += std::time::Duration::from_secs(1);
     assert!(shows(&app, "Every window is a story"));
+}
+
+#[tokio::test]
+async fn the_sidebar_collapses_to_icons_that_still_work() {
+    let mut app = demo_app();
+    drop(app.update(Message::ToggleSidebar));
+    assert!(app.side.is_animating(app.now));
+    app.now += std::time::Duration::from_secs(1);
+    let heart = char::from(lucide_icons::Icon::Heart).to_string();
+    click(&mut app, &heart);
+    assert_eq!(app.page, Page::Likes);
+}
+
+#[tokio::test]
+async fn clicking_the_big_cover_goes_back_to_the_small_player() {
+    let mut app = demo_app();
+    drop(app.update(Message::Play(List::Likes, 0)));
+    drop(app.update(Message::ToggleNowPlaying));
+    app.now += std::time::Duration::from_secs(1);
+    let mut ui = ui(&app);
+    ui.point_at(iced::Point::new(300.0, 230.0));
+    ui.simulate(iced_test::simulator::click());
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        matches!(messages.as_slice(), [Message::ToggleNowPlaying]),
+        "{messages:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_waveform_comes_from_the_audio_and_seeks_where_it_is_clicked() {
+    let mut app = demo_app();
+    drop(app.update(Message::Play(List::Likes, 0)));
+    let urn = app.player.queue.current().unwrap().urn.clone();
+    let peaks = sc_audio::envelope(&demo::tone(3, 4.0), 100).unwrap();
+    assert!(app.peaks().is_none());
+    drop(app.update(Message::Peaks(urn, Some(peaks.into()))));
+    assert_eq!(app.peaks().unwrap().len(), 100);
+    drop(app.update(Message::SeekDrag(42.0)));
+    assert_eq!(app.position(), 42.0);
+}
+
+#[tokio::test]
+async fn backgrounds_can_be_picked_and_change_with_the_song() {
+    use crate::store::Scene;
+    for (place, scene) in Scene::ALL.into_iter().enumerate() {
+        assert_eq!(scene as usize, place, "the shader counts on this order");
+    }
+    assert_eq!(Scene::Lava.step(-1), Scene::Halftone);
+    let mut app = demo_app();
+    drop(app.update(Message::Play(List::Likes, 0)));
+    drop(app.update(Message::ToggleNowPlaying));
+    app.now += std::time::Duration::from_secs(1);
+    click(&mut app, "Lava");
+    assert!(app.scene_menu);
+    click(&mut app, "Silk");
+    assert_eq!(app.settings.scene, Scene::Silk);
+    drop(app.update(Message::ScenePerSong(true)));
+    drop(app.update(Message::Next));
+    assert_eq!(app.settings.scene, Scene::Contour);
 }

@@ -6,6 +6,7 @@ use directories::{ProjectDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
 use crate::api::auth::{Credentials, Tokens};
+use crate::api::model::Track;
 
 const SERVICE: &str = "BetterSoundCloud";
 
@@ -43,6 +44,59 @@ impl std::fmt::Display for Equalizer {
     }
 }
 
+/// How the full-window player moves to the music.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scene {
+    /// Drops that melt into each other.
+    #[default]
+    Lava,
+    /// One soft shape around the cover whose edge follows the spectrum.
+    Halo,
+    /// Curtains of light.
+    Aurora,
+    /// Rings that travel outwards.
+    Ripple,
+    /// Petals that open with the bass.
+    Bloom,
+    /// Paper columns as high as their frequency is loud.
+    Skyline,
+    /// Rising circles.
+    Bubbles,
+    Spiral,
+    /// A kaleidoscope.
+    Prism,
+    /// Folds of cloth.
+    Silk,
+    /// The height lines of a moving map.
+    Contour,
+    /// Printed dots.
+    Halftone,
+}
+
+impl Scene {
+    /// In the order the shader numbers them.
+    pub const ALL: [Self; 12] = [
+        Self::Lava,
+        Self::Halo,
+        Self::Aurora,
+        Self::Ripple,
+        Self::Bloom,
+        Self::Skyline,
+        Self::Bubbles,
+        Self::Spiral,
+        Self::Prism,
+        Self::Silk,
+        Self::Contour,
+        Self::Halftone,
+    ];
+
+    /// The scene `by` places further, going round at the ends.
+    pub fn step(self, by: isize) -> Self {
+        let count = Self::ALL.len() as isize;
+        Self::ALL[(self as isize + by).rem_euclid(count) as usize]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -55,6 +109,10 @@ pub struct Settings {
     pub autoplay: bool,
     pub check_updates: bool,
     pub music_dir: PathBuf,
+    pub sidebar: bool,
+    pub scene: Scene,
+    /// Every song brings the next scene.
+    pub scene_per_song: bool,
 }
 
 impl Default for Settings {
@@ -75,37 +133,62 @@ impl Default for Settings {
             autoplay: true,
             check_updates: true,
             music_dir: music.join("BetterSoundCloud"),
+            sidebar: true,
+            scene: Scene::default(),
+            scene_per_song: false,
         }
     }
 }
 
-fn settings_path() -> Option<PathBuf> {
+fn file(name: &str) -> Option<PathBuf> {
     Some(
         ProjectDirs::from("io.github", "lumen-xx", "BetterSoundCloud")?
             .config_dir()
-            .join("settings.json"),
+            .join(name),
     )
+}
+
+fn read<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(file(name)?).ok()?).ok()
+}
+
+fn write(name: &str, value: &impl Serialize) {
+    let Some(path) = file(name) else { return };
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(path.parent().expect("the path has a folder"))?;
+        let partial = path.with_extension("json.new");
+        std::fs::write(&partial, serde_json::to_vec_pretty(value)?)?;
+        std::fs::rename(partial, &path)
+    };
+    if let Err(error) = write() {
+        tracing::warn!("{name} was not saved: {error}");
+    }
+}
+
+const HISTORY: &str = "history.json";
+
+/// What was played last in this app, newest first.
+pub fn history() -> Vec<Track> {
+    read(HISTORY).unwrap_or_default()
+}
+
+pub fn save_history(tracks: &[Track]) {
+    write(HISTORY, &tracks);
+}
+
+pub fn clear_history() {
+    if let Some(path) = file(HISTORY) {
+        std::fs::remove_file(path).ok();
+    }
 }
 
 impl Settings {
     pub fn load() -> Self {
-        settings_path()
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        read("settings.json").unwrap_or_default()
     }
 
     pub fn save(&self) {
-        let Some(path) = settings_path() else { return };
-        let write = || -> std::io::Result<()> {
-            std::fs::create_dir_all(path.parent().expect("the path has a folder"))?;
-            let partial = path.with_extension("json.new");
-            std::fs::write(&partial, serde_json::to_vec_pretty(self)?)?;
-            std::fs::rename(partial, &path)
-        };
-        if let Err(error) = write() {
-            tracing::warn!("settings were not saved: {error}");
-        }
+        write("settings.json", self);
     }
 }
 
@@ -115,6 +198,8 @@ impl Settings {
 pub struct Secrets {
     pub credentials: Option<Credentials>,
     pub tokens: Option<Tokens>,
+    /// The session with SoundCloud Desktop's servers.
+    pub relay: Option<String>,
 }
 
 fn entry() -> Result<keyring::Entry, keyring::Error> {

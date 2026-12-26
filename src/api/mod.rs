@@ -1,7 +1,9 @@
-//! SoundCloud's official API (<https://developers.soundcloud.com>), called directly.
+//! SoundCloud's official API (<https://developers.soundcloud.com>), called directly, and
+//! [`relay`] for people who have no API key of their own.
 
 pub mod auth;
 pub mod model;
+pub mod relay;
 mod stream;
 #[cfg(test)]
 mod tests;

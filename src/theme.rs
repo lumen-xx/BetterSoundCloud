@@ -1,10 +1,11 @@
-//! Colours, text and the few widgets styles the app is made of.
+//! Colours, text and the few widget styles the app is made of.
+
+use std::sync::LazyLock;
 
 use iced::font::Weight;
 use iced::gradient::Linear;
-use iced::widget::{
-    Button, Container, Text, button, container, scrollable, slider, text, text_input,
-};
+use iced::widget::image::Handle;
+use iced::widget::{Button, Container, Text, button, container, scrollable, text, text_input};
 use iced::{
     Background, Border, Color, Element, Font, Length, Padding, Radians, Shadow, Theme, Vector,
 };
@@ -27,12 +28,41 @@ pub const MEDIUM: Font = Font {
 };
 const ICONS: Font = Font::with_name("lucide");
 
-pub const WINDOW: Color = Color::from_rgb8(0x18, 0x18, 0x1A);
-pub const TEXT: Color = Color::from_rgb8(0xF1, 0xF1, 0xF3);
-pub const MUTED: Color = Color::from_rgb8(0x9A, 0x9A, 0xA2);
-pub const FAINT: Color = Color::from_rgb8(0x6C, 0x6C, 0x75);
-pub const ACCENT: Color = Color::from_rgb8(0x2F, 0x8C, 0xF5);
-pub const LIKED: Color = Color::from_rgb8(0xF2, 0x5F, 0x7A);
+pub const WINDOW: Color = Color::from_rgb8(0x12, 0x11, 0x10);
+/// The player bar: one flat colour, without grain.
+pub const BAR: Color = Color::from_rgb8(0x24, 0x21, 0x1F);
+pub const PAPER: Color = Color::from_rgb8(0x17, 0x15, 0x14);
+pub const TEXT: Color = Color::from_rgb8(0xF5, 0xF2, 0xEE);
+pub const MUTED: Color = Color::from_rgb8(0xA5, 0xA0, 0x9A);
+pub const FAINT: Color = Color::from_rgb8(0x7A, 0x75, 0x70);
+/// White stands out; what lies on it is nearly black.
+pub const ACCENT: Color = TEXT;
+pub const ON_ACCENT: Color = WINDOW;
+/// For songs without a cover.
+pub const TONES: [Color; 3] = [
+    Color::from_rgb8(0x2A, 0x26, 0x23),
+    Color::from_rgb8(0x6B, 0x64, 0x5E),
+    Color::from_rgb8(0xC9, 0xC1, 0xB8),
+];
+
+/// Fine paper grain, laid under every page.
+pub fn grain() -> Handle {
+    const SIZE: (u32, u32) = (1024, 640);
+    static GRAIN: LazyLock<Handle> = LazyLock::new(|| {
+        let mut state = 0x9E37_79B9u32;
+        let pixels = (0..SIZE.0 * SIZE.1)
+            .flat_map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let shade = if state & 1 == 0 { 255 } else { 0 };
+                [shade, shade, shade, (state >> 8) as u8 % 9]
+            })
+            .collect::<Vec<u8>>();
+        Handle::from_rgba(SIZE.0, SIZE.1, pixels)
+    });
+    GRAIN.clone()
+}
 
 pub fn white(alpha: f32) -> Color {
     Color::from_rgba(1.0, 1.0, 1.0, alpha)
@@ -64,7 +94,7 @@ pub fn app() -> Theme {
             primary: ACCENT,
             success: Color::from_rgb8(0x4C, 0xC3, 0x8A),
             warning: Color::from_rgb8(0xE5, 0xB4, 0x55),
-            danger: LIKED,
+            danger: Color::from_rgb8(0xE5, 0x48, 0x4D),
         },
     )
 }
@@ -108,7 +138,7 @@ pub fn icon<'a>(icon: Icon, size: f32, color: Color) -> Text<'a> {
 
 // Buttons
 
-/// An icon without a frame, as in the top bar.
+/// An icon without a frame.
 pub fn icon_button<'a, M: Clone + 'a>(glyph: Icon, size: f32, color: Color) -> Button<'a, M> {
     button(container(icon(glyph, size, color)).center(Length::Fill))
         .width(size + 14.0)
@@ -135,7 +165,7 @@ pub fn ghost(status: button::Status, radius: f32) -> button::Style {
     }
 }
 
-/// Framed, as "Import…" in the top bar.
+/// A quiet capsule, for everything next to the main button.
 pub fn framed(status: button::Status) -> button::Style {
     let alpha = match status {
         button::Status::Hovered => 0.11,
@@ -150,22 +180,22 @@ pub fn framed(status: button::Status) -> button::Style {
         } else {
             TEXT
         },
-        border: border(1.0, white(0.09), 8.0),
+        border: border(1.0, white(0.09), 100.0),
         ..button::Style::default()
     }
 }
 
 pub fn primary(status: button::Status) -> button::Style {
     let color = match status {
-        button::Status::Hovered => blend(ACCENT, Color::WHITE, 0.12),
-        button::Status::Pressed => blend(ACCENT, Color::BLACK, 0.12),
+        button::Status::Hovered => Color::WHITE,
+        button::Status::Pressed => blend(ACCENT, Color::BLACK, 0.18),
         button::Status::Disabled => with_alpha(ACCENT, 0.35),
         button::Status::Active => ACCENT,
     };
     button::Style {
         background: Some(color.into()),
-        text_color: Color::WHITE,
-        border: border(0.0, Color::TRANSPARENT, 8.0),
+        text_color: ON_ACCENT,
+        border: border(0.0, Color::TRANSPARENT, 100.0),
         ..button::Style::default()
     }
 }
@@ -202,24 +232,40 @@ pub fn filled(color: Color, radius: f32) -> container::Style {
         .border(border(0.0, Color::TRANSPARENT, radius))
 }
 
-/// The main panel: nearly black, with a hint of violet above and blue below.
+/// The sheet every page lies on: warm, nearly black, a little lighter at the top.
 pub fn panel(_: &Theme) -> container::Style {
-    let gradient = Linear::new(Radians(3.75))
-        .add_stop(0.0, Color::from_rgb8(0x26, 0x1B, 0x2C))
-        .add_stop(0.38, Color::from_rgb8(0x15, 0x15, 0x18))
-        .add_stop(0.68, Color::from_rgb8(0x13, 0x13, 0x16))
-        .add_stop(1.0, Color::from_rgb8(0x14, 0x1B, 0x26));
+    let gradient = Linear::new(Radians(std::f32::consts::PI))
+        .add_stop(0.0, Color::from_rgb8(0x20, 0x1B, 0x18))
+        .add_stop(0.45, PAPER)
+        .add_stop(1.0, Color::from_rgb8(0x14, 0x13, 0x12));
     container::Style {
         background: Some(Background::Gradient(gradient.into())),
-        border: border(1.0, white(0.06), 10.0),
+        border: border(1.0, white(0.07), 12.0),
+        shadow: Shadow {
+            color: black(0.35),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 14.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+/// A light square, standing in for a cover.
+pub fn badge(radius: f32) -> container::Style {
+    let gradient = Linear::new(Radians(2.6))
+        .add_stop(0.0, Color::from_rgb8(0xFB, 0xF9, 0xF6))
+        .add_stop(1.0, Color::from_rgb8(0xCF, 0xC9, 0xC2));
+    container::Style {
+        background: Some(Background::Gradient(gradient.into())),
+        border: border(0.0, Color::TRANSPARENT, radius),
         ..container::Style::default()
     }
 }
 
 pub fn popup(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Color::from_rgb8(0x26, 0x26, 0x2A).into()),
-        border: border(1.0, white(0.1), 10.0),
+        background: Some(Color::from_rgb8(0x28, 0x25, 0x23).into()),
+        border: border(1.0, white(0.1), 14.0),
         shadow: Shadow {
             color: black(0.45),
             offset: Vector::new(0.0, 8.0),
@@ -246,7 +292,7 @@ pub fn field(_: &Theme, status: text_input::Status) -> text_input::Style {
         border: border(
             1.0,
             if focused {
-                with_alpha(ACCENT, 0.8)
+                with_alpha(ACCENT, 0.45)
             } else {
                 white(0.09)
             },
@@ -255,26 +301,7 @@ pub fn field(_: &Theme, status: text_input::Status) -> text_input::Style {
         icon: MUTED,
         placeholder: MUTED,
         value: TEXT,
-        selection: with_alpha(ACCENT, 0.45),
-    }
-}
-
-pub fn track_slider(status: slider::Status, color: Color) -> slider::Style {
-    let active = status != slider::Status::Active;
-    slider::Style {
-        rail: slider::Rail {
-            backgrounds: (color.into(), white(0.14).into()),
-            width: 4.0,
-            border: border(0.0, Color::TRANSPARENT, 2.0),
-        },
-        handle: slider::Handle {
-            shape: slider::HandleShape::Circle {
-                radius: if active { 6.0 } else { 4.0 },
-            },
-            background: Color::WHITE.into(),
-            border_width: 0.0,
-            border_color: Color::TRANSPARENT,
-        },
+        selection: with_alpha(ACCENT, 0.25),
     }
 }
 

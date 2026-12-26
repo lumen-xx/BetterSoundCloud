@@ -1,4 +1,5 @@
 mod cache;
+mod envelope;
 mod input;
 mod mono16k;
 mod mp4;
@@ -24,6 +25,7 @@ use crate::error::Error;
 use mpeg::is_mpeg_audio;
 
 pub use cache::AnalysisCache;
+pub use envelope::envelope;
 pub use input::Input;
 pub use mono16k::{DecodeMonoError, MONO_16K_RATE, decode_mono_16k, decode_mono_16k_bytes};
 pub use normalization::resolve_gain_checked;

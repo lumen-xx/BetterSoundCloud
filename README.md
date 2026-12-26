@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="96" alt="">
+
 # BetterSoundCloud
 
 A minimal desktop player for SoundCloud, written entirely in Rust with [iced](https://iced.rs). No browser engine inside.
@@ -9,19 +11,22 @@ A minimal desktop player for SoundCloud, written entirely in Rust with [iced](ht
 ## What it does
 
 - **Plays without stuttering.** Each song is loaded into memory before it starts, and the next one is fetched while the current one plays. Songs join without a gap, or with a crossfade. If your headphones disconnect, playback picks up where it was.
-- **Library.** Liked songs, playlists, downloads and recently played, in one place.
+- **Library.** Liked songs, playlists, downloads and recently played, behind a glass sidebar you can collapse.
 - **Discover.** New music from people you follow, songs like the ones you liked, and genres.
 - **Search** for songs, or paste a soundcloud.com link.
-- **Now playing.** Colours from the cover drift behind it, the cover moves with the bass, and a live spectrum runs below.
+- **Now playing.** Twelve backgrounds move with the music in the colours of the cover: Lava, Halo, Aurora, Ripple, Bloom, Skyline, Bubbles, Spiral, Prism, Silk, Contour and Halftone. Pick one, or get the next with every song. Click the cover to go back.
+- **The song is the seek bar.** Its waveform shows the loud and quiet parts; hover for the time, click or drag to jump.
 - **Lyrics** that follow the song. Click a line to jump to it.
-- **Profile**, with a shortcut to edit it on SoundCloud.
+- **Profile.** Change your name and picture in the app (when signed in without an API key of your own).
 - Playlist editing, queue, shuffle, repeat, equalizer presets, media keys, and updates from GitHub.
 
 | | |
 |---|---|
-| ![Discover](docs/images/discover.png) | ![Liked songs](docs/images/library.png) |
-| ![Playlist](docs/images/playlist.png) | ![Search](docs/images/search.png) |
-| ![Downloads](docs/images/downloads.png) | ![Queue](docs/images/queue.png) |
+| ![Bloom background](docs/images/bloom.png) | ![Skyline background](docs/images/skyline.png) |
+| ![Spiral background](docs/images/spiral.png) | ![Contour background](docs/images/contour.png) |
+| ![Discover](docs/images/discover.png) | ![Liked songs](docs/images/likes.png) |
+| ![Library](docs/images/library.png) | ![Playlist](docs/images/playlist.png) |
+| ![Search](docs/images/search.png) | ![Queue](docs/images/queue.png) |
 | ![Profile](docs/images/profile.png) | ![Settings](docs/images/settings.png) |
 
 ## Install
@@ -41,27 +46,29 @@ After that the app updates itself: **Settings → Updates**.
 
 ## Connect SoundCloud
 
-The app uses [SoundCloud's official API](https://developers.soundcloud.com), which needs an API key of your own. SoundCloud currently gives these to **Artist Pro** members only.
+There are two ways.
+
+**Sign in with SoundCloud.** Needs nothing but your account. You enter your password on soundcloud.com, in your own browser. The connection then runs through the servers of [SoundCloud Desktop](https://github.com/zxcloli666/SoundCloud-Desktop), an independent open source project. Know what that means: those servers hold the access to your account while you are connected, and they see what you search, like and play. They are not run by this project or by SoundCloud, and can change or stop at any time. **Disconnect** in Settings ends the session.
+
+**Your own API key.** The app then talks to [SoundCloud's official API](https://developers.soundcloud.com) directly. SoundCloud currently gives keys to **Artist Pro** members only.
 
 1. Open [your SoundCloud apps](https://soundcloud.com/you/apps) and create one.
 2. Set its redirect URI to `http://localhost:8976/callback`.
-3. Paste the client ID and client secret into the app and choose **Connect with SoundCloud**. You sign in in your own browser.
+3. In the app choose **Use my own API key instead**, paste the client ID and client secret, and connect.
 
-The key and the sign-in are stored in your system's keychain and are only sent to SoundCloud.
-
-Without a key you can still play your own audio files, or look around with `--demo`.
+Either way, the sign-in is stored in your system's keychain. Without an account you can play your own audio files, or look around with `--demo`.
 
 ## What it can't do
 
 These are limits of SoundCloud's API and its [terms](https://developers.soundcloud.com/docs/api/terms-of-use):
 
 - **Saving songs from SoundCloud.** Apps may not store them. Downloads is for audio files you own; when an artist offers a download, the song's menu opens it on SoundCloud.
-- **Editing your profile inside the app.** The API has no way to do it, so **Edit profile** opens SoundCloud.
+- **Editing your profile with your own API key.** The official API has no way to do it, so **Edit profile** opens SoundCloud.
 - **Playing every song.** Some are only available on SoundCloud itself, and some only as a preview. They are marked.
 
 ## Privacy
 
-There is no tracking and no server in between. The app talks to SoundCloud, to [LRCLIB](https://lrclib.net) for lyrics (it receives the song's title and artist; you can turn this off), and to GitHub for updates (this too).
+There is no tracking. The app talks to SoundCloud (through SoundCloud Desktop's servers, unless you use your own API key), to [LRCLIB](https://lrclib.net) for lyrics (it receives the song's title and artist; you can turn this off), and to GitHub for updates (this too).
 
 ## Shortcuts
 
@@ -72,6 +79,8 @@ There is no tracking and no server in between. The app talks to SoundCloud, to [
 | ⌘/Ctrl + ← → | Previous or next song |
 | ⌘/Ctrl + K | Search |
 | ⌘/Ctrl + L | Now playing |
+| B | Next background, while now playing is open |
+| Esc | Close now playing |
 | ⌘/Ctrl + , | Settings |
 
 ## Build it
@@ -84,13 +93,13 @@ cargo run --release -- --demo    # with made-up music, no account needed
 cargo test --workspace
 ```
 
-To redo the pictures above: `cargo run --release -- --shots docs/images`
+To take the pictures above again: `cargo run --release -- --shots <folder>`
 
 To publish a version, raise `version` in `Cargo.toml`, commit, and push a matching tag such as `v0.2.0`. GitHub Actions builds every system and the app offers the update.
 
 ## Credits
 
-- The audio engine in [`crates/sc-audio`](crates/sc-audio) and the lyrics timing approach come from [SoundCloud Desktop](https://github.com/zxcloli666/SoundCloud-Desktop) and its [core crates](https://github.com/zxcloli666/SoundCloud-Core) by zxcloli666, under the MIT license.
+- The sign-in service, the audio engine in [`crates/sc-audio`](crates/sc-audio) and the lyrics timing approach come from [SoundCloud Desktop](https://github.com/zxcloli666/SoundCloud-Desktop) and its [core crates](https://github.com/zxcloli666/SoundCloud-Core) by zxcloli666, under the MIT license.
 - Icons by [Lucide](https://lucide.dev). Lyrics by [LRCLIB](https://lrclib.net).
 
 ## License

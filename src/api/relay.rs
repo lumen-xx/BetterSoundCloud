@@ -1,0 +1,645 @@
+//! Sign-in and music through the servers of SoundCloud Desktop
+//! (<https://github.com/zxcloli666/SoundCloud-Desktop>), for people without their own API key.
+//!
+//! The user signs in on soundcloud.com itself; the server keeps the resulting access and hands
+//! this app a session. The app introduces itself by its own name, and stops when refused.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::StreamExt;
+use reqwest::header::{LOCATION, RANGE};
+use reqwest::{Method, StatusCode, redirect};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+use url::Url;
+
+use super::model::{Page, Playlist, Track, User};
+use super::{Audio, Error, USER_AGENT, retry_after};
+
+const API: &str = "https://api.scnative.space";
+const ZONE: &str = "scnative.space";
+const SESSION: &str = "x-session-id";
+const PAGE: usize = 100;
+const SIGN_IN_FOR: Duration = Duration::from_secs(15 * 60);
+const MAX_BYTES: usize = 450 * 1024 * 1024;
+const ATTEMPTS: u32 = 5;
+
+type SaveSession = Arc<dyn Fn(Option<&str>) + Send + Sync>;
+
+struct Inner {
+    http: reqwest::Client,
+    api: String,
+    session: Mutex<Option<String>>,
+    save: SaveSession,
+    /// How long to wait between questions to the server.
+    pause: Duration,
+}
+
+#[derive(Clone)]
+pub struct Relay {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for Relay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Relay")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Begun {
+    url: String,
+    login_request_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Polled {
+    status: String,
+    session_id: Option<String>,
+    error: Option<String>,
+    redirect_url: Option<String>,
+}
+
+fn segment(urn: &str) -> String {
+    url::form_urlencoded::byte_serialize(urn.as_bytes()).collect()
+}
+
+/// The sign-in page comes from the server, so only SoundCloud's own may be opened.
+fn is_soundcloud(link: &str) -> bool {
+    Url::parse(link).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url
+                .host_str()
+                .is_some_and(|host| host == "soundcloud.com" || host.ends_with(".soundcloud.com"))
+    })
+}
+
+/// Reads the entries of any list the server sends and skips those it can't make sense of.
+fn entries<T: DeserializeOwned>(value: &mut Value) -> Vec<T> {
+    let list = match value {
+        Value::Array(list) => std::mem::take(list),
+        Value::Object(map) => ["collection", "items"]
+            .iter()
+            .find_map(|key| match map.get_mut(*key) {
+                Some(Value::Array(list)) => Some(std::mem::take(list)),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    list.into_iter()
+        .filter_map(|mut entry| {
+            let entry = match entry.get_mut("track") {
+                Some(track @ Value::Object(_)) => track.take(),
+                _ => entry,
+            };
+            entry.get("urn")?.as_str().filter(|urn| !urn.is_empty())?;
+            serde_json::from_value(entry).ok()
+        })
+        .collect()
+}
+
+/// Right after the first sign-in the server is still copying the library from SoundCloud.
+fn still_copying(value: &Value) -> bool {
+    let sync = &value["sync"];
+    let done = |name: &str| !sync[name].is_null();
+    match sync["status"].as_str() {
+        _ if done("error_code") || done("errorCode") => false,
+        Some("unhydrated" | "legacy_review" | "retry_wait") => true,
+        Some("refreshing") => !done("last_completed_at") && !done("lastCompletedAt"),
+        _ => false,
+    }
+}
+
+impl Relay {
+    pub fn new(
+        session: Option<String>,
+        save: impl Fn(Option<&str>) + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_host(API, Duration::from_millis(1500), session, save)
+    }
+
+    pub(super) fn with_host(
+        api: &str,
+        pause: Duration,
+        session: Option<String>,
+        save: impl Fn(Option<&str>) + Send + Sync + 'static,
+    ) -> Self {
+        let http = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(30))
+            // Followed by hand, so the session never travels to another host.
+            .redirect(redirect::Policy::none())
+            .build()
+            .expect("the TLS setup is fixed at build time");
+        Self {
+            inner: Arc::new(Inner {
+                http,
+                api: api.into(),
+                session: Mutex::new(session),
+                save: Arc::new(save),
+                pause,
+            }),
+        }
+    }
+
+    // Account
+
+    /// Opens SoundCloud's sign-in page and waits until the user is done there.
+    pub async fn sign_in(&self) -> Result<User, Error> {
+        self.sign_in_with(|link| {
+            open::that_detached(link)
+                .map_err(|_| Error::SignIn("Couldn't open your browser".into()))
+        })
+        .await
+    }
+
+    pub(super) async fn sign_in_with(
+        &self,
+        browse: impl Fn(&str) -> Result<(), Error>,
+    ) -> Result<User, Error> {
+        let show = |link: &str| match is_soundcloud(link) {
+            true => browse(link),
+            false => Err(Error::SignIn(
+                "The server sent a sign-in page that isn't SoundCloud's, so it was not opened"
+                    .into(),
+            )),
+        };
+        let begun: Begun = self.plain("/auth/login", &[]).await?;
+        show(&begun.url)?;
+        let started = std::time::Instant::now();
+        let mut shown = begun.url;
+        while started.elapsed() < SIGN_IN_FOR {
+            tokio::time::sleep(self.inner.pause).await;
+            let polled: Polled = match self
+                .plain("/auth/login/status", &[("id", &begun.login_request_id)])
+                .await
+            {
+                Ok(polled) => polled,
+                Err(Error::Network(_) | Error::Status(500..)) => continue,
+                Err(Error::RateLimited(wait)) => {
+                    tokio::time::sleep(Duration::from_secs(wait.unwrap_or(5).min(60))).await;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            match (polled.status.as_str(), polled.session_id) {
+                ("completed", Some(session)) => {
+                    (self.inner.save)(Some(&session));
+                    *self.inner.session.lock().await = Some(session);
+                    return self.me().await;
+                }
+                ("pending", _) => {
+                    if let Some(next) = polled.redirect_url.filter(|next| *next != shown) {
+                        show(&next)?;
+                        shown = next;
+                    }
+                }
+                ("expired", _) => break,
+                _ => {
+                    return Err(Error::SignIn(match polled.error {
+                        Some(reason) if !reason.is_empty() => format!("Sign-in failed: {reason}"),
+                        _ => "SoundCloud didn't complete the sign-in. Please try again".into(),
+                    }));
+                }
+            }
+        }
+        Err(Error::SignIn(
+            "The sign-in took too long. Please try again".into(),
+        ))
+    }
+
+    /// Ends the session on the server and forgets it here.
+    pub async fn disconnect(&self) {
+        self.send(Method::POST, "/auth/logout", &[], None)
+            .await
+            .ok();
+        *self.inner.session.lock().await = None;
+        (self.inner.save)(None);
+    }
+
+    /// A request before there is a session.
+    async fn plain<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, Error> {
+        let request = self
+            .inner
+            .http
+            .get(format!("{}{path}", self.inner.api))
+            .query(query);
+        let response = request.timeout(Duration::from_secs(20)).send().await?;
+        match response.status().as_u16() {
+            200..=299 => Ok(response.json().await?),
+            429 => Err(Error::RateLimited(retry_after(&response))),
+            code => Err(Error::Status(code)),
+        }
+    }
+
+    // Requests
+
+    async fn once(
+        &self,
+        method: &Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> Result<reqwest::Response, Error> {
+        let session = self.inner.session.lock().await.clone();
+        let mut request = self
+            .inner
+            .http
+            .request(method.clone(), format!("{}{path}", self.inner.api))
+            .query(query)
+            .timeout(Duration::from_secs(45))
+            .header(SESSION, session.ok_or(Error::SignedOut)?);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        Ok(request.send().await?)
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+    ) -> Result<reqwest::Response, Error> {
+        let mut renewed = false;
+        let mut attempt = 0;
+        loop {
+            // Only reads are repeated: a write may have gone through before the connection broke.
+            let retry = method == Method::GET && attempt < 2;
+            let response = match self.once(&method, path, query, body).await {
+                Err(Error::Network(_)) if retry => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(400 * attempt)).await;
+                    continue;
+                }
+                response => response?,
+            };
+            match response.status().as_u16() {
+                200..=399 => return Ok(response),
+                401 if !renewed && path != "/auth/logout" => {
+                    renewed = true;
+                    let path = "/auth/soundcloud/refresh";
+                    let answer = self.once(&Method::POST, path, &[], None).await?;
+                    if matches!(answer.status().as_u16(), 400..=499) {
+                        return self.forget().await;
+                    }
+                }
+                401 => return self.forget().await,
+                429 => return Err(Error::RateLimited(retry_after(&response))),
+                500.. if retry => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(400 * attempt)).await;
+                }
+                code => return Err(Error::Status(code)),
+            }
+        }
+    }
+
+    async fn forget<T>(&self) -> Result<T, Error> {
+        *self.inner.session.lock().await = None;
+        (self.inner.save)(None);
+        Err(Error::SignedOut)
+    }
+
+    async fn get<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, Error> {
+        let response = self.send(Method::GET, path, query, None).await?;
+        Ok(response.json().await?)
+    }
+
+    /// One page of a list. The next page is described by its path, for [`Self::more`].
+    async fn page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        number: usize,
+        limit: usize,
+    ) -> Result<Page<T>, Error> {
+        let (size, at) = (limit.to_string(), number.to_string());
+        let mut asked = query.to_vec();
+        asked.extend([("limit", size.as_str()), ("page", at.as_str())]);
+        let mut value: Value = self.get(path, &asked).await?;
+        for _ in 0..12 {
+            if number > 0 || !still_copying(&value) {
+                break;
+            }
+            tokio::time::sleep(self.inner.pause * 2).await;
+            value = self.get(path, &asked).await?;
+        }
+        let next = value["has_more"].as_bool().unwrap_or(false).then(|| {
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(query)
+                .finish();
+            format!("{path}?{query}#{}", number + 1)
+        });
+        Ok(Page {
+            collection: entries(&mut value),
+            next_href: next,
+        })
+    }
+
+    async fn all<T: DeserializeOwned>(&self, path: &str, limit: usize) -> Result<Vec<T>, Error> {
+        let mut all = Vec::new();
+        for number in 0..100 {
+            let mut page = self.page(path, &[], number, limit).await?;
+            all.append(&mut page.collection);
+            if page.next_href.is_none() {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    // Reading
+
+    pub async fn me(&self) -> Result<User, Error> {
+        self.get("/me", &[]).await
+    }
+
+    pub async fn likes(&self) -> Result<Page<Track>, Error> {
+        self.page("/me/likes/tracks", &[], 0, PAGE).await
+    }
+
+    pub async fn more(&self, next: &str) -> Result<Page<Track>, Error> {
+        let unexpected = || Error::Unexpected("a page link".into());
+        let (link, number) = next.rsplit_once('#').ok_or_else(unexpected)?;
+        let (path, query) = link.split_once('?').ok_or_else(unexpected)?;
+        let number = number.parse().map_err(|_| unexpected())?;
+        let query: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+        let query: Vec<_> = query.iter().map(|(k, v)| (&**k, &**v)).collect();
+        self.page(path, &query, number, PAGE).await
+    }
+
+    pub async fn search(&self, query: &str) -> Result<Page<Track>, Error> {
+        self.page("/tracks", &[("q", query)], 0, PAGE).await
+    }
+
+    pub async fn genre(&self, genre: &str) -> Result<Vec<Track>, Error> {
+        Ok(self
+            .page("/tracks", &[("q", genre)], 0, 20)
+            .await?
+            .collection)
+    }
+
+    pub async fn related(&self, urn: &str) -> Result<Vec<Track>, Error> {
+        let path = format!("/tracks/{}/related", segment(urn));
+        let mut value: Value = self.get(&path, &[("limit", "20")]).await?;
+        Ok(entries(&mut value))
+    }
+
+    /// New tracks from the people the user follows.
+    pub async fn feed(&self) -> Result<Vec<Track>, Error> {
+        Ok(self
+            .page("/me/followings/tracks", &[], 0, 20)
+            .await?
+            .collection)
+    }
+
+    pub async fn playlists(&self) -> Result<Vec<Playlist>, Error> {
+        self.all("/me/playlists", 30).await
+    }
+
+    pub async fn playlist_tracks(&self, urn: &str) -> Result<Vec<Track>, Error> {
+        self.all(&format!("/playlists/{}/tracks", segment(urn)), 200)
+            .await
+    }
+
+    pub async fn my_tracks(&self) -> Result<Vec<Track>, Error> {
+        let path = format!("/users/{}/tracks", segment(&self.me().await?.urn));
+        Ok(self.page(&path, &[], 0, 30).await?.collection)
+    }
+
+    /// Turns a soundcloud.com track link into a track.
+    pub async fn resolve(&self, link: &str) -> Result<Track, Error> {
+        let found: Value = self.get("/resolve", &[("url", link)]).await?;
+        match found["urn"].as_str() {
+            Some(urn) if urn.contains(":tracks:") => {
+                self.get(&format!("/tracks/{}", segment(urn)), &[]).await
+            }
+            _ => Err(Error::Status(404)),
+        }
+    }
+
+    // Writing
+
+    pub async fn set_liked(&self, urn: &str, liked: bool) -> Result<(), Error> {
+        let method = if liked { Method::POST } else { Method::DELETE };
+        let path = format!("/likes/tracks/{}", segment(urn));
+        self.send(method, &path, &[], None).await?;
+        Ok(())
+    }
+
+    pub async fn create_playlist(&self, title: &str) -> Result<Playlist, Error> {
+        let before: Vec<Playlist> = self.playlists().await?;
+        let body = json!({"playlist": {"title": title, "sharing": "private"}});
+        let response = self
+            .send(Method::POST, "/playlists", &[], Some(&body))
+            .await?;
+        if let Ok(playlist) = response.json::<Playlist>().await
+            && !playlist.urn.is_empty()
+        {
+            return Ok(playlist);
+        }
+        // The server may only queue the request; the playlist then shows up a little later.
+        for _ in 0..6 {
+            tokio::time::sleep(self.inner.pause).await;
+            let new = self.playlists().await?.into_iter().find(|playlist| {
+                playlist.title == title && before.iter().all(|old| old.urn != playlist.urn)
+            });
+            if let Some(playlist) = new {
+                return Ok(playlist);
+            }
+        }
+        Err(Error::Other(
+            "The playlist is being created and will show up soon".into(),
+        ))
+    }
+
+    pub async fn rename_playlist(&self, urn: &str, title: &str) -> Result<(), Error> {
+        let path = format!("/playlists/{}", segment(urn));
+        // The server replaces both, so the description has to be sent along to survive.
+        let current: Playlist = self.get(&path, &[]).await?;
+        let description = current.description.unwrap_or_default();
+        let body = json!({"playlist": {"title": title, "description": description}});
+        self.send(Method::PUT, &path, &[], Some(&body)).await?;
+        Ok(())
+    }
+
+    pub async fn edit_playlist(&self, urn: &str, track: &str, add: bool) -> Result<(), Error> {
+        let path = format!("/playlists/{}/tracks", segment(urn));
+        let body = json!({ if add { "add" } else { "remove" }: track });
+        self.send(Method::POST, &path, &[], Some(&body)).await?;
+        Ok(())
+    }
+
+    pub async fn edit_profile(&self, name: &str, handle: &str) -> Result<(), Error> {
+        let body = json!({"username": name, "handle": handle});
+        self.send(Method::PATCH, "/me/profile", &[], Some(&body))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_picture(&self, picture: &[u8]) -> Result<(), Error> {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(picture);
+        let body = json!({ "dataBase64": data });
+        self.send(Method::PUT, "/me/avatar", &[], Some(&body))
+            .await?;
+        Ok(())
+    }
+
+    // Playing
+
+    /// Downloads a track, reporting progress from 0 to 1. Nothing is written to disk.
+    pub async fn audio(
+        &self,
+        urn: &str,
+        progress: impl Fn(f32) + Send + Sync,
+    ) -> Result<Audio, Error> {
+        let path = format!("/tracks/{}/stream", segment(urn));
+        let mut audio: Vec<u8> = Vec::new();
+        let mut total = None;
+        for attempt in 1.. {
+            let result = self.receive(&path, &mut audio, &mut total, &progress).await;
+            match result {
+                Ok(()) => break,
+                Err(Error::Network(_)) if attempt < ATTEMPTS => {
+                    tracing::debug!("stream broke after {} bytes, going on", audio.len());
+                    tokio::time::sleep(Duration::from_millis(250 << attempt)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if audio.is_empty() || audio.starts_with(b"#EXTM3U") {
+            return Err(Error::BadStream);
+        }
+        progress(1.0);
+        Ok(audio.into())
+    }
+
+    /// Appends the rest of a stream to `audio`, wherever an earlier attempt broke off.
+    async fn receive(
+        &self,
+        path: &str,
+        audio: &mut Vec<u8>,
+        total: &mut Option<usize>,
+        progress: &(impl Fn(f32) + Sync),
+    ) -> Result<(), Error> {
+        let mut response = self
+            .send(Method::GET, path, &[("quality", "sq")], None)
+            .await?;
+        for _ in 0..4 {
+            if !response.status().is_redirection() {
+                break;
+            }
+            let next = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| response.url().join(value).ok())
+                .ok_or(Error::BadStream)?;
+            response = self.follow(next, audio.len()).await?;
+        }
+        match response.status() {
+            StatusCode::PARTIAL_CONTENT => {}
+            status if status.is_success() => audio.clear(),
+            StatusCode::RANGE_NOT_SATISFIABLE if !audio.is_empty() => return Ok(()),
+            status if status.is_server_error() => {
+                return Err(Error::Network(format!("HTTP {status}")));
+            }
+            status => return Err(Error::Status(status.as_u16())),
+        }
+        if let Some(length) = response.content_length() {
+            *total = Some(audio.len() + length as usize);
+        }
+        let mut body = response.bytes_stream();
+        while let Some(chunk) = body.next().await {
+            audio.extend_from_slice(&chunk?);
+            if audio.len() > MAX_BYTES {
+                return Err(Error::TooLong);
+            }
+            if let Some(total) = total.filter(|total| *total > 0) {
+                progress(audio.len() as f32 / total as f32);
+            }
+        }
+        match total {
+            Some(total) if audio.len() < *total => Err(Error::Network("cut off".into())),
+            _ => Ok(()),
+        }
+    }
+
+    async fn follow(&self, url: Url, from: usize) -> Result<reqwest::Response, Error> {
+        let ours = url.scheme() == "https"
+            && url
+                .host_str()
+                .and_then(|host| host.strip_suffix(ZONE))
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'));
+        let mut request = self.inner.http.get(url);
+        if from > 0 {
+            request = request.header(RANGE, format!("bytes={from}-"));
+        }
+        if ours && let Some(session) = self.inner.session.lock().await.clone() {
+            request = request.header(SESSION, session);
+        }
+        Ok(request.send().await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_soundclouds_own_sign_in_page_is_opened() {
+        assert!(is_soundcloud("https://secure.soundcloud.com/authorize?x=1"));
+        for link in [
+            "http://secure.soundcloud.com/authorize",
+            "https://soundcloud.com.evil.test/authorize",
+            "https://evilsoundcloud.com/",
+            "file:///etc/passwd",
+        ] {
+            assert!(!is_soundcloud(link), "{link}");
+        }
+    }
+
+    #[test]
+    fn lists_are_read_in_every_shape_and_bad_entries_are_skipped() {
+        let mut value = json!({"collection": [
+            {"urn": "soundcloud:tracks:1", "title": "A", "user": {"id": 5, "username": "u"}},
+            {"track": {"urn": "soundcloud:tracks:2", "title": "B"}},
+            {"title": "no urn"}, null
+        ]});
+        let tracks: Vec<Track> = entries(&mut value);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[1].title, "B");
+        assert_eq!(entries::<Track>(&mut json!([{"urn": "x"}])).len(), 1);
+        assert!(entries::<Track>(&mut json!(null)).is_empty());
+    }
+
+    #[test]
+    fn a_library_that_is_still_being_copied_is_waited_for() {
+        assert!(still_copying(&json!({"sync": {"status": "unhydrated"}})));
+        assert!(still_copying(
+            &json!({"sync": {"status": "refreshing", "last_completed_at": null}})
+        ));
+        assert!(!still_copying(
+            &json!({"sync": {"status": "refreshing", "last_completed_at": "2026"}})
+        ));
+        assert!(!still_copying(&json!({"collection": []})));
+    }
+}

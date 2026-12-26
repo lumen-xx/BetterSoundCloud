@@ -17,6 +17,7 @@ mod tour;
 mod ui_tests;
 mod updater;
 mod views;
+mod widgets;
 
 use std::path::PathBuf;
 
@@ -64,6 +65,13 @@ fn main() -> iced::Result {
     )
     .title(App::title)
     .theme(|_: &App| theme::app())
+    .style(|_, _| iced::theme::Style {
+        background_color: match views::GLASS {
+            true => iced::Color::TRANSPARENT,
+            false => theme::WINDOW,
+        },
+        text_color: theme::TEXT,
+    })
     .subscription(App::subscription)
     .font(lucide_icons::LUCIDE_FONT_BYTES)
     .default_font(theme::FONT)
@@ -71,7 +79,11 @@ fn main() -> iced::Result {
     .window(window::Settings {
         size: WINDOW_SIZE,
         min_size: Some(Size::new(900.0, 600.0)),
+        // macOS takes it from the app bundle.
+        icon: window::icon::from_file_data(include_bytes!("../assets/icon.png"), None).ok(),
         platform_specific,
+        transparent: views::GLASS,
+        blur: views::GLASS,
         ..window::Settings::default()
     })
     .run()
