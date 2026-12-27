@@ -41,23 +41,26 @@ pub fn view(app: &App) -> Element<'_, Message> {
     theme::set_accent(page_accent(app));
     let open = queue::openness(app);
     let page = turning(app);
-    // Slides in at its full width; squeezing it would cut the names anew all the time.
     let next = (open > 0.001).then(|| {
-        let next = container(queue::view(app, false))
-            .width(queue::WIDTH)
-            .height(Fill)
-            .padding(iced::Padding::ZERO.bottom(player_bar::HEIGHT))
-            .style(|_| {
-                let mut style = theme::filled(theme::BAR, 0.0);
-                style.border.radius = iced::border::right(11.0);
-                style
-            });
-        let away = Vector::new((1.0 - open) * queue::WIDTH, 0.0);
-        container(motion(opaque(next)).offset(away)).align_right(Fill)
+        let away = (1.0 - open) * queue::WIDTH;
+        let sheet = |content| {
+            let sheet = container(content).width(queue::WIDTH).height(Fill);
+            sheet.padding(iced::Padding::ZERO.bottom(player_bar::HEIGHT))
+        };
+        // The surface grows from the edge, so its corner always fits the window's.
+        let surface = container(space()).width(Fill).height(Fill).style(|_| {
+            let mut style = theme::filled(theme::BAR, 0.0);
+            style.border.radius = iced::border::top_right(11.0);
+            style
+        });
+        let surface = motion(sheet(surface.into())).hidden(away);
+        // The songs slide in at their full width; squeezing them would cut the names anew.
+        let songs = motion(opaque(sheet(queue::view(app, false)))).offset(Vector::new(away, 0.0));
+        container(stack![surface, songs]).align_right(Fill)
     });
     // The pages scroll through below the bar.
     let bar = container(opaque(player_bar::view(app))).align_bottom(Fill);
-    let page = container(stack![page, next, bar])
+    let page = container(stack![page, layer(next), bar])
         .style(theme::panel)
         .clip(true);
     let main = row![
@@ -88,30 +91,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
     let tint = if GLASS { 0.7 } else { 0.35 };
     let pane = theme::blend(theme::WINDOW, backdrop_colors(app)[0], 0.3);
-    let mut layers = stack![
-        glass,
-        container(main).style(move |_| theme::filled(theme::with_alpha(pane, tint), 0.0))
-    ];
-
-    layers = layers.push(player_bar::peek(app));
     let shown = app.open.interpolate(0.0, 1.0, app.now);
-    if shown > 0.001 {
+    let player = (shown > 0.001).then(|| {
         // Moved as a whole: laid out lower, it would be squeezed into the room that is left.
         let below = Vector::new(0.0, (1.0 - shown) * app.size.height);
-        layers = layers.push(motion(opaque(now_playing::view(app))).offset(below));
-    }
-    if cfg!(target_os = "macos") {
-        // Over the big player, too, whose header is higher.
-        let height = sidebar::CLOSED + (now_playing::TOP - sidebar::CLOSED) * shown;
-        layers = layers.push(topbar::window_buttons(height));
-    }
-    if let Some(popup) = &app.popup {
-        layers = layers.push(match popup {
-            Popup::Track(track, within) => song_menu(app, track, within.as_ref()),
-            _ => popup_view(app, popup),
-        });
-    }
-    if let Some((text, since)) = &app.toast {
+        motion(opaque(now_playing::view(app))).offset(below)
+    });
+    // Over the big player, too, whose header is higher.
+    let height = sidebar::CLOSED + (now_playing::TOP - sidebar::CLOSED) * shown;
+    let buttons = cfg!(target_os = "macos").then(|| topbar::window_buttons(height));
+    let popup = app.popup.as_ref().map(|popup| match popup {
+        Popup::Track(track, within) => song_menu(app, track, within.as_ref()),
+        _ => popup_view(app, popup),
+    });
+    let toast = app.toast.as_ref().map(|(text, since)| {
         let age = app.now.saturating_duration_since(*since).as_secs_f32();
         let alpha = (age * 6.0).min((5.0 - age) * 3.0).clamp(0.0, 1.0);
         let toast = container(label(text.as_str(), 13.0, theme::with_alpha(TEXT, alpha)))
@@ -125,20 +118,40 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 style.shadow.color = theme::black(0.4 * alpha);
                 style
             });
-        layers = layers.push(container(toast).center_x(Fill).align_bottom(Fill).padding(
-            iced::Padding {
+        container(toast)
+            .center_x(Fill)
+            .align_bottom(Fill)
+            .padding(iced::Padding {
                 bottom: 72.0,
                 ..iced::Padding::ZERO
-            },
-        ));
+            })
+    });
+    let ghost = app.dragged.as_ref().map(|drag| queue::ghost(app, drag));
+    let held = app.dragged.as_ref();
+    let held = held.map(|_| dragging(Message::DragMoved, Message::Dropped));
+    stack![
+        glass,
+        container(main).style(move |_| theme::filled(theme::with_alpha(pane, tint), 0.0)),
+        layer(player_bar::peek(app)),
+        layer(player),
+        layer(buttons),
+        layer(popup),
+        layer(toast),
+        presses(Message::Pressed),
+        layer(ghost),
+        layer(held),
+    ]
+    .into()
+}
+
+/// Something that isn't always there. A stack forgets what is missing and moves the rest up, and
+/// whatever changes its place starts over: its animations, its scrolling, its waveform. So the
+/// place is always kept.
+fn layer<'a>(content: Option<impl Into<Element<'a, Message>>>) -> Element<'a, Message> {
+    match content {
+        Some(content) => content.into(),
+        None => space().width(Fill).height(Fill).into(),
     }
-    layers = layers.push(presses(Message::Pressed));
-    if let Some(drag) = &app.dragged {
-        layers = layers
-            .push(queue::ghost(app, drag))
-            .push(dragging(Message::DragMoved, Message::Dropped));
-    }
-    layers.into()
 }
 
 /// The song's menu, where the mouse was pressed; it opens to the other side near an edge.

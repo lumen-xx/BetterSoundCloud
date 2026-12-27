@@ -1,4 +1,5 @@
-//! Draws its content somewhere else without changing the layout, for things that glide in.
+//! Draws its content somewhere else, or only a part of it, without changing the layout: for things
+//! that glide in.
 
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, overlay, renderer};
@@ -7,6 +8,7 @@ use iced::{Element, Event, Length, Rectangle, Size, Vector, mouse};
 pub struct Motion<'a, Message, Theme, Renderer> {
     content: Element<'a, Message, Theme, Renderer>,
     offset: Vector,
+    hidden: f32,
 }
 
 pub fn motion<'a, Message, Theme, Renderer>(
@@ -15,12 +17,19 @@ pub fn motion<'a, Message, Theme, Renderer>(
     Motion {
         content: content.into(),
         offset: Vector::ZERO,
+        hidden: 0.0,
     }
 }
 
 impl<Message, Theme, Renderer> Motion<'_, Message, Theme, Renderer> {
     pub fn offset(mut self, offset: Vector) -> Self {
         self.offset = offset;
+        self
+    }
+
+    /// Leaves out this much on the left; the rest, and its corners, stay where they are.
+    pub fn hidden(mut self, width: f32) -> Self {
+        self.hidden = width;
         self
     }
 }
@@ -113,6 +122,22 @@ impl<Message, Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Render
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        if self.hidden > 0.0 {
+            let bounds = layout.bounds();
+            let shown = Rectangle {
+                x: bounds.x + self.hidden,
+                width: (bounds.width - self.hidden).max(0.0),
+                ..bounds
+            };
+            if let Some(shown) = shown.intersection(viewport) {
+                renderer.with_layer(shown, |renderer| {
+                    let content = self.content.as_widget();
+                    let tree = &tree.children[0];
+                    content.draw(tree, renderer, theme, style, layout, cursor, &shown);
+                });
+            }
+            return;
+        }
         let moved = self.offset;
         let content = self.content.as_widget();
         let tree = &tree.children[0];

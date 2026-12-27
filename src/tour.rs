@@ -7,7 +7,7 @@ use iced::{Task, window};
 use crate::app::{App, Find, List, Message, Page, Panel, Popup};
 use crate::store::{Accent, Backdrop, Palette, Scene};
 
-const SHOTS: [&str; 46] = [
+const SHOTS: [&str; 47] = [
     "discover",
     "likes",
     "menu",
@@ -20,6 +20,7 @@ const SHOTS: [&str; 46] = [
     "downloads",
     "settings",
     "queue-side",
+    "queue-opening",
     "dragging",
     "albums",
     "playlists-found",
@@ -95,7 +96,15 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
             app.update(Message::Go(Page::Likes)),
             app.update(Message::ToggleQueue),
         ]),
+        "queue-opening" => {
+            // Held halfway, to see what only shows while it moves.
+            app.queue_side = iced::Animation::new(false)
+                .duration(Duration::from_secs(3))
+                .go(true, Instant::now());
+            Task::none()
+        }
         "dragging" => {
+            app.queue_side = iced::Animation::new(true).duration(Duration::from_millis(260));
             let track = crate::demo::likes()[5].clone();
             app.peek = Some(crate::widgets::waveform::Peek {
                 at: 74.0,

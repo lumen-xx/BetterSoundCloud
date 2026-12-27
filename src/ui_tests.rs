@@ -840,3 +840,65 @@ async fn a_picture_on_the_waveform_plays_from_its_comment() {
     drop(app.update(Message::Go(Page::Likes)));
     assert_eq!(app.pointed, None);
 }
+
+/// Where the player bar's waveform is among all widgets, with the kinds of those around it.
+fn place_of_the_waveform(app: &App) -> Vec<(usize, iced::advanced::widget::tree::Tag)> {
+    use iced::advanced::widget::Tree;
+    use iced::advanced::widget::tree::{State, Tag};
+    fn find(tree: &Tree, path: &mut Vec<(usize, Tag)>) -> bool {
+        if let State::Some(state) = &tree.state
+            && state.is::<crate::widgets::waveform::State>()
+        {
+            return true;
+        }
+        for (index, child) in tree.children.iter().enumerate() {
+            path.push((index, child.tag));
+            if find(child, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut path = Vec::new();
+    assert!(find(&Tree::new(views::view(app).as_widget()), &mut path));
+    path
+}
+
+#[tokio::test]
+async fn nothing_that_opens_makes_the_waveform_start_over() {
+    let mut app = demo_app();
+    drop(app.update(Message::Play(List::Likes, 0)));
+    app.now += std::time::Duration::from_secs(2);
+    let place = place_of_the_waveform(&app);
+    let halfway = std::time::Duration::from_millis(90);
+    let mut same = |message: Message, name: &str| {
+        app.now += std::time::Duration::from_secs(2);
+        let late = app.now;
+        drop(app.update(message));
+        app.now = late;
+        for step in 0..4 {
+            assert_eq!(place_of_the_waveform(&app), place, "{name}, step {step}");
+            app.now += halfway;
+        }
+    };
+    same(Message::ToggleQueue, "queue opens");
+    same(Message::ToggleQueue, "queue closes");
+    same(Message::ToggleSidebar, "sidebar closes");
+    same(Message::ToggleSidebar, "sidebar opens");
+    let menu = Popup::Track(demo::likes()[1].clone(), None);
+    same(Message::Popup(menu), "menu opens");
+    same(Message::ClosePopup, "menu closes");
+    let wave = iced::Rectangle::with_size(iced::Size::new(300.0, 22.0));
+    let peek = crate::widgets::waveform::Peek { at: 9.0, wave };
+    same(Message::Peek(Some(peek)), "time shows");
+    same(Message::Peek(None), "time goes");
+    let song = demo::likes()[3].clone();
+    let at = iced::Point::new(500.0, 300.0);
+    same(Message::Drag(song.clone(), None, at), "song is dragged");
+    same(Message::Dropped, "song is dropped");
+    same(Message::PlayNext(song), "note shows");
+    same(Message::Go(Page::Settings), "page changes");
+    same(Message::Next, "next song");
+    same(Message::Toggle, "pause");
+}
