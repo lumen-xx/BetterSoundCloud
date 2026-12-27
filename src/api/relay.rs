@@ -595,6 +595,22 @@ impl Relay {
         result.map(|()| stream.finish())
     }
 
+    /// The first of these songs that can start at once.
+    pub async fn first_ready(&self, urns: &[String]) -> Option<usize> {
+        let mut asked = futures::stream::FuturesOrdered::new();
+        for urn in urns {
+            asked.push_back(self.open(urn, Source::Ready, 0));
+        }
+        let mut at = 0;
+        while let Some(answer) = asked.next().await {
+            if answer.is_ok_and(|answer| answer.status().is_success()) {
+                return Some(at);
+            }
+            at += 1;
+        }
+        None
+    }
+
     async fn download(&self, urn: &str, source: Source, stream: &Stream) -> Result<(), Error> {
         for attempt in 1.. {
             match self.receive(urn, source, stream).await {

@@ -125,11 +125,19 @@ pub fn plain_button<'a>(text: &'a str, message: Message) -> Element<'a, Message>
 /// The songs of a list; a click on a cover plays the list from there.
 pub fn tracks<'a>(app: &'a App, list: List, within: Option<&'a Playlist>) -> Element<'a, Message> {
     let songs = app.list(&list);
-    let near = app.rows_near(songs.len());
+    let found = app.matches(&list);
+    if found.is_empty() && !app.filter.is_empty() {
+        return super::notice(
+            Icon::Search,
+            "No song found",
+            "Try fewer letters, or another word from the title or artist.",
+        );
+    }
+    let near = app.rows_near(found.len());
     let gap = |rows: usize| space().height(rows as f32 * ROW);
     let above = gap(near.start);
-    let below = gap(songs.len() - near.end);
-    let rows = near.map(|index| {
+    let below = gap(found.len() - near.end);
+    let rows = found[near].iter().map(|&index| {
         let track = &songs[index];
         let menu = Popup::Track(track.clone(), within.cloned());
         let play = Message::Play(list.clone(), index);

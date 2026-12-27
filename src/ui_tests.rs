@@ -603,6 +603,50 @@ async fn the_mouse_buttons_page_back_and_forward() {
 }
 
 #[tokio::test]
+async fn a_list_shows_only_the_songs_searched_for() {
+    let mut app = demo_app();
+    drop(app.update(Message::Likes(Ok(Batch {
+        collection: many(0, 100),
+        next_href: Some("2".into()),
+        refreshing: false,
+    }))));
+    drop(app.update(Message::Go(Page::Likes)));
+    app.now += std::time::Duration::from_secs(1);
+    drop(app.update(Message::Filter("73 SONG".into())));
+    assert!(shows(&app, "Song 73") && !shows(&app, "Song 1"));
+    // Songs that were not loaded yet are found too.
+    drop(app.update(Message::Filter("song 173".into())));
+    drop(app.update(Message::LikesMore(Ok(Batch {
+        collection: many(100, 200),
+        next_href: None,
+        refreshing: false,
+    }))));
+    assert!(shows(&app, "Song 173"));
+    // Typing mistakes are forgiven.
+    drop(app.update(Message::Filter("sogn 173".into())));
+    assert!(shows(&app, "Song 173") && !shows(&app, "Song 17"));
+    // It plays from the whole list.
+    let at = app.matches(&List::Likes)[0];
+    drop(app.update(Message::Play(List::Likes, at)));
+    assert_eq!(app.player.queue.current().unwrap().title, "Song 173");
+    drop(app.update(Message::Filter("nothing like it".into())));
+    assert!(shows(&app, "No song found"));
+    drop(app.update(Message::Go(Page::Library)));
+    app.now += std::time::Duration::from_secs(1);
+    drop(app.update(Message::Filter("song 173".into())));
+    assert!(shows(&app, "Song 173") && !shows(&app, "Song 0"));
+    drop(app.update(Message::Go(Page::Playlists)));
+    assert!(app.filter.is_empty());
+    app.now += std::time::Duration::from_secs(1);
+    let names: Vec<_> = app.playlists.ready().unwrap()[..2]
+        .iter()
+        .map(|playlist| playlist.title.clone())
+        .collect();
+    drop(app.update(Message::Filter(names[0].to_uppercase())));
+    assert!(shows(&app, &names[0]) && !shows(&app, &names[1]));
+}
+
+#[tokio::test]
 async fn search_has_tabs_for_playlists_and_albums() {
     let mut app = demo_app();
     app.query = "e".into();

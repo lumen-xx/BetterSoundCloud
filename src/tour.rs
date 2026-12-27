@@ -7,9 +7,13 @@ use iced::{Task, window};
 use crate::app::{App, Find, List, Message, Page, Panel, Popup};
 use crate::store::{Accent, Backdrop, Palette, Scene};
 
-const SHOTS: [&str; 50] = [
+const SHOTS: [&str; 54] = [
     "discover",
     "likes",
+    "filter",
+    "filter-none",
+    "filter-playlists",
+    "filter-library",
     "menu",
     "menu-playlists",
     "library",
@@ -81,6 +85,8 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
         "library" => app.update(Message::Go(Page::Library)),
         "likes" => app.update(Message::Go(Page::Likes)),
         "menu" => {
+            drop(app.update(Message::Go(Page::Likes)));
+            drop(app.update(Message::Filter(String::new())));
             drop(app.update(Message::Pressed(iced::Point::new(470.0, 330.0))));
             let track = app.list(&List::Likes)[1].clone();
             app.update(Message::Popup(Popup::Track(track, None)))
@@ -94,6 +100,19 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
         }
         "profile" => app.update(Message::Go(Page::Profile)),
         "downloads" => app.update(Message::Go(Page::Downloads)),
+        "filter" => {
+            let page = app.update(Message::Go(Page::Likes));
+            Task::batch([page, app.update(Message::Filter("a".into()))])
+        }
+        "filter-playlists" => {
+            let page = app.update(Message::Go(Page::Playlists));
+            Task::batch([page, app.update(Message::Filter("a".into()))])
+        }
+        "filter-library" => {
+            let page = app.update(Message::Go(Page::Library));
+            Task::batch([page, app.update(Message::Filter("a".into()))])
+        }
+        "filter-none" => app.update(Message::Filter("xyz".into())),
         "settings" => app.update(Message::Go(Page::Settings)),
         // Without its task: these show moments that pass quickly.
         "syncing" => {

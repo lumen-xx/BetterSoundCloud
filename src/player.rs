@@ -1,6 +1,7 @@
 //! Joins the queue, the audio engine and the tracks held in memory.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use sc_audio::{Crossfade, Curve, Engine, EngineConfig, Event, Input, LoadOptions, Stream};
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
@@ -38,7 +39,11 @@ pub struct Load {
 }
 
 /// So many of the next tracks are kept in memory.
-const AHEAD: usize = 3;
+const AHEAD: usize = 5;
+/// So many of them are fetched at the same time: some take the server ten seconds to prepare.
+const PARALLEL: usize = 3;
+/// A song that sends nothing for this long is being prepared by the server.
+const SLOW: Duration = Duration::from_millis(700);
 
 impl Load {
     pub async fn run(self) -> Result<Option<f64>, String> {
@@ -67,6 +72,8 @@ pub struct Player {
     loading: HashMap<String, Stream>,
     /// The current song is being opened while it is still downloading.
     opening: bool,
+    /// When the current song was chosen.
+    since: Instant,
 }
 
 impl Player {
@@ -90,6 +97,7 @@ impl Player {
             ready: HashMap::new(),
             loading: HashMap::new(),
             opening: false,
+            since: Instant::now(),
         };
         player.apply(settings);
         player
@@ -112,6 +120,7 @@ impl Player {
         self.phase = Phase::Loading;
         self.hold = false;
         self.opening = false;
+        self.since = Instant::now();
         self.duration = track.duration as f64 / 1000.0;
         self.resume = self.resume.take().filter(|(urn, _)| *urn == track.urn);
         if !self.ready.contains_key(&track.urn) {
@@ -172,11 +181,22 @@ impl Player {
             .is_some_and(|track| self.loading.contains_key(&track.urn))
     }
 
-    /// Gives the current song the whole connection.
+    /// Whether the current song keeps the user waiting while the connection is idle.
+    pub fn is_slow(&self) -> bool {
+        self.phase == Phase::Loading
+            && self.since.elapsed() > SLOW
+            && self
+                .queue
+                .current()
+                .and_then(|track| self.loading.get(&track.urn))
+                .is_some_and(Stream::is_empty)
+    }
+
+    /// Stops the downloads of songs that are not coming up any more.
     pub fn stop_downloads(&mut self, keep: Option<&str>) {
-        let current = self.queue.current().map(|track| track.urn.clone());
+        let near = self.near();
         self.loading.retain(|urn, stream| {
-            let wanted = current.as_ref() == Some(urn) || keep == Some(urn);
+            let wanted = near.contains(urn) || keep == Some(urn);
             if !wanted {
                 stream.cancel();
             }
@@ -249,17 +269,20 @@ impl Player {
         self.near().iter().any(|near| near == urn)
     }
 
-    /// The first of the next tracks that isn't here yet, unless one is on its way: they come one
-    /// after the other, so the very next one is there first.
-    pub fn wanted(&self) -> Option<Track> {
-        if self.is_coming() {
-            return None;
+    /// The next tracks to fetch, the nearest first. The current song has the connection to itself
+    /// while it arrives.
+    pub fn wanted(&self) -> Vec<Track> {
+        if self.is_coming() && !self.is_slow() {
+            return Vec::new();
         }
-        self.queue
-            .ahead(AHEAD)
+        let ahead = self.queue.ahead(AHEAD);
+        let coming = |track: &Track| self.loading.contains_key(&track.urn);
+        let busy = ahead.iter().filter(|track| coming(track)).count();
+        ahead
             .into_iter()
-            .find(|track| !self.ready.contains_key(&track.urn))
-            .filter(|track| !self.loading.contains_key(&track.urn))
+            .filter(|track| !self.ready.contains_key(&track.urn) && !coming(track))
+            .take(PARALLEL.saturating_sub(busy))
+            .collect()
     }
 
     /// Registers a download, unless the audio is here or on its way.
@@ -475,10 +498,10 @@ mod tests {
         stream.push(&audio[..part]);
         player.loaded(load.run().await.unwrap());
         assert!(player.engine.is_playing() && !player.is_opening());
-        assert!(player.wanted().is_none(), "the current song comes first");
+        assert!(player.wanted().is_empty(), "the current song comes first");
         stream.push(&audio[part..]);
         player.fetched("0", stream.finish());
-        assert_eq!(player.wanted().unwrap().urn, "1");
+        assert_eq!(player.wanted()[0].urn, "1");
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         player.signals();
         assert!((player.duration - 8.0).abs() < 0.1, "{}", player.duration);
@@ -501,9 +524,15 @@ mod tests {
     #[test]
     fn skipped_downloads_stop_and_their_end_changes_nothing() {
         let mut player = player(3);
-        let tracks: Vec<Track> = player.queue.ahead(2);
+        let next = player.queue.ahead(1).remove(0);
+        player.claim(&next).unwrap();
+        let tracks = [Track {
+            urn: "far".into(),
+            ..Track::default()
+        }];
         let old = player.claim(&tracks[0]).unwrap();
         player.stop_downloads(None);
+        assert!(player.claim(&next).is_none(), "the next song goes on");
         let new = player.claim(&tracks[0]).unwrap();
         old.fail();
         assert!(!player.lost(&tracks[0].urn), "the new download goes on");
@@ -563,20 +592,21 @@ mod tests {
 
     #[test]
     fn a_download_is_claimed_once_and_old_audio_is_dropped() {
-        let mut player = player(6);
+        let mut player = player(9);
         let first = player.queue.current().unwrap().clone();
         assert!(player.claim(&first).is_some());
         assert!(player.claim(&first).is_none());
-        for urn in ["0", "1", "5"] {
+        for urn in ["0", "1", "8"] {
             arrive(&mut player, urn, 0.1);
         }
         player.trim();
         assert_eq!(player.ready.len(), 2);
-        assert!(!player.ready.contains_key("5"));
-        // One after the other, the nearest first.
-        let next = player.wanted().unwrap();
-        assert_eq!(next.urn, "2");
-        assert!(player.claim(&next).is_some());
-        assert!(player.wanted().is_none());
+        assert!(!player.ready.contains_key("8"));
+        // A few at the same time, the nearest first.
+        let next = player.wanted();
+        let urns: Vec<_> = next.iter().map(|track| track.urn.as_str()).collect();
+        assert_eq!(urns, ["2", "3", "4"]);
+        assert!(player.claim(&next[0]).is_some());
+        assert_eq!(player.wanted().len(), 2);
     }
 }

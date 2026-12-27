@@ -5,6 +5,7 @@ mod app;
 mod art;
 mod backend;
 mod demo;
+mod fuzzy;
 mod keychain;
 mod local;
 mod lyrics;

@@ -29,6 +29,7 @@ use crate::widgets::waveform::{self, Peaks, Peek};
 use crate::{demo, local};
 
 pub const SEARCH: &str = "search";
+pub const FILTER: &str = "filter";
 pub const GENRES: [&str; 5] = ["Ambient", "Electronic", "House", "Lo-fi", "Indie"];
 const TICK: Duration = Duration::from_millis(100);
 const MAX_FAILURES: u32 = 3;
@@ -288,6 +289,10 @@ pub enum Message {
 
     Play(List, usize),
     PlayAll(List, bool),
+    /// The song to begin a shuffle with, for the click with this number.
+    ShuffleFrom(u64, List, String),
+    /// Shows only the songs of the open list with these words.
+    Filter(String),
     PlayNext(Track),
     Toggle,
     Next,
@@ -393,6 +398,8 @@ pub struct App {
     pub sync: Option<Waiting>,
     sync_due: Option<Instant>,
     pub syncing: Syncing,
+    pub filter: String,
+    shuffle_round: u64,
     /// How often the likes are looked at again after loading them.
     looks: u8,
     pub find: Find,
@@ -536,6 +543,8 @@ impl App {
             sync: None,
             sync_due: None,
             syncing: Syncing::default(),
+            filter: String::new(),
+            shuffle_round: 0,
             looks: 0,
             find: Find::default(),
             found: Remote::Idle,
@@ -691,6 +700,35 @@ impl App {
         .unwrap_or_default()
     }
 
+    /// Which of these entries fit the filter, the closest first.
+    pub fn found<'a, T>(
+        &self,
+        entries: impl IntoIterator<Item = T>,
+        texts: impl Fn(&T) -> [&'a str; 2],
+    ) -> Vec<T> {
+        let typed = self.filter.trim().to_lowercase();
+        let entries = entries.into_iter();
+        if typed.is_empty() {
+            return entries.collect();
+        }
+        let mut found: Vec<_> = entries
+            .filter_map(|entry| {
+                let text = texts(&entry).join("\n").to_lowercase();
+                Some((crate::fuzzy::distance(&typed, &text)?, entry))
+            })
+            .collect();
+        // Equally close ones keep their order.
+        found.sort_by_key(|(far, _)| *far);
+        found.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// Which songs of a list fit the filter.
+    pub fn matches(&self, list: &List) -> Vec<usize> {
+        let songs = self.list(list).iter().enumerate();
+        let found = self.found(songs, |(_, track)| [&track.title, track.artist()]);
+        found.into_iter().map(|(at, _)| at).collect()
+    }
+
     pub fn playlist(&self, urn: &str) -> Option<&Playlist> {
         self.playlists
             .ready()?
@@ -746,6 +784,7 @@ impl App {
         self.now = Instant::now();
         self.turn = motion(false, 320).go(true, self.now);
         self.glide = None;
+        self.filter.clear();
         let top = self.scroll_up();
         Task::batch([top, self.arrive()])
     }
@@ -825,7 +864,9 @@ impl App {
             }
         };
         let tracks = self.list(&list);
-        let near = tracks[self.rows_near(tracks.len())].to_vec();
+        let found = self.matches(&list);
+        let near = &found[self.rows_near(found.len())];
+        let near: Vec<_> = near.iter().map(|&at| tracks[at].clone()).collect();
         self.covers(&near)
     }
 
@@ -1077,11 +1118,18 @@ impl App {
             self.say("SoundCloud doesn't let other apps play this track");
             return Task::none();
         }
+        self.shuffle_round += 1;
         self.player.queue.set(&tracks, index);
         self.playing_from = Some(list.clone());
         self.failures = 0;
         let start = self.start(None);
         Task::batch([start, self.shuffle_all()])
+    }
+
+    fn shuffle_from(&mut self, list: &List, urn: &str) -> Task<Message> {
+        let at = self.list(list).iter().position(|track| track.urn == urn);
+        self.player.queue.shuffle = true;
+        at.map_or(Task::none(), |at| self.play(list, at))
     }
 
     fn start(&mut self, fade: Option<f64>) -> Task<Message> {
@@ -1153,10 +1201,8 @@ impl App {
     }
 
     fn look_ahead(&mut self) -> Task<Message> {
-        match self.player.wanted() {
-            Some(track) => self.fetch(track),
-            None => Task::none(),
-        }
+        let wanted = self.player.wanted();
+        Task::batch(wanted.into_iter().map(|track| self.fetch(track)))
     }
 
     /// Gets the next track into memory early, or finds more music when the queue runs out.
@@ -1270,6 +1316,9 @@ impl App {
         }
         if self.sync_due.is_some_and(|due| due <= self.now) {
             tasks.push(self.update(Message::SyncCheck));
+        }
+        if self.player.is_slow() {
+            tasks.push(self.look_ahead());
         }
         if let Some(fade) = self.player.due(self.settings.crossfade) {
             tasks.push(self.advance(false, Some(fade)));
@@ -1525,6 +1574,17 @@ impl App {
         }
     }
 
+    /// Whether the open page has a search field of its own.
+    fn has_filter(&self) -> bool {
+        match &self.page {
+            Page::Likes => self.likes.ready().is_some_and(|songs| !songs.is_empty()),
+            Page::Library | Page::Recent | Page::Playlists | Page::Playlist(_) => true,
+            Page::Profile => self.mine.ready().is_some_and(|songs| !songs.is_empty()),
+            Page::Downloads => !self.downloads.is_empty(),
+            _ => false,
+        }
+    }
+
     fn key(&mut self, key: Key, modifiers: keyboard::Modifiers) -> Task<Message> {
         let letter = match &key {
             Key::Character(letter) => letter.to_lowercase(),
@@ -1532,6 +1592,9 @@ impl App {
         };
         if modifiers.command() {
             return match (letter.as_str(), &key) {
+                ("f", _) if self.has_filter() && !self.open.value() => {
+                    operation::focus(Id::new(FILTER))
+                }
                 ("k" | "f", _) => {
                     let task = if self.open.value() {
                         self.arrive()
@@ -1559,6 +1622,9 @@ impl App {
             }
             Key::Named(Named::Escape) if self.open.value() => {
                 self.open.go_mut(false, Instant::now())
+            }
+            Key::Named(Named::Escape) if !self.filter.is_empty() => {
+                return self.update(Message::Filter(String::new()));
             }
             Key::Character(letter) if letter == "m" => return self.update(Message::Mute),
             Key::Named(Named::Space) => return self.update(Message::Toggle),
@@ -2231,20 +2297,49 @@ impl App {
             }
             Message::PlayAll(list, shuffle) => {
                 self.popup = None;
+                self.shuffle_round += 1;
                 let tracks = self.list(&list);
-                let playable: Vec<usize> = (0..tracks.len())
+                let mut playable: Vec<usize> = (0..tracks.len())
                     .filter(|&at| !tracks[at].is_blocked())
                     .collect();
-                let start = match shuffle {
-                    true => playable.get(rand::random_range(0..playable.len().max(1))),
-                    false => playable.first(),
-                };
-                let Some(&start) = start else {
+                if playable.is_empty() {
                     self.say("There is nothing to play here yet");
                     return Task::none();
+                }
+                if !shuffle {
+                    self.player.queue.shuffle = false;
+                    return self.play(&list, playable[0]);
+                }
+                // Any song may come first, so it is one that doesn't have to be waited for.
+                let (some, _) =
+                    rand::seq::SliceRandom::partial_shuffle(&mut playable[..], &mut rand::rng(), 5);
+                let urns: Vec<_> = some.iter().map(|&at| tracks[at].urn.clone()).collect();
+                if !matches!(self.backend, Backend::Relay(_)) || list == List::Downloads {
+                    return self.shuffle_from(&list, &urns[0]);
+                }
+                let round = self.shuffle_round;
+                let quickest = self.backend.clone().quickest(urns.clone());
+                return Task::perform(quickest, move |at| {
+                    Message::ShuffleFrom(round, list.clone(), urns[at].clone())
+                });
+            }
+            Message::ShuffleFrom(round, list, urn) => {
+                if round == self.shuffle_round {
+                    return self.shuffle_from(&list, &urn);
+                }
+            }
+            Message::Filter(text) => {
+                self.filter = text;
+                // The songs further down count too.
+                let far =
+                    matches!(self.page, Page::Likes | Page::Library) && self.likes_next.is_some();
+                let rest = if far && !self.filter.is_empty() {
+                    self.all_likes = true;
+                    self.update(Message::MoreLikes)
+                } else {
+                    Task::none()
                 };
-                self.player.queue.shuffle = shuffle;
-                return self.play(&list, start);
+                return Task::batch([self.scroll_up(), self.covers_near(), rest]);
             }
             Message::PlayNext(track) => {
                 self.popup = None;

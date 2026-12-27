@@ -23,6 +23,7 @@ A minimal desktop player for SoundCloud, written entirely in Rust with [iced](ht
 - **Queue** beside every page: drag songs in, drag them into another order, or take them out. The next songs load ahead of time.
 - **A page for every song**: its numbers, the artist's text, similar songs and the comments. Click a cover to play, or the title to open the page.
 - **Shuffle** any section on Discover.
+- **Search inside** your likes, playlists, library, recently played and downloads, even with typing mistakes.
 - **Search** for songs, playlists and albums.
 - **Sync you can check**: Settings shows whether your likes and playlist changes have reached SoundCloud, and tries again when you ask.
 - Right-click any song, or use its three dots, to play it next, like it or add it to a playlist.
@@ -89,6 +90,7 @@ There is no tracking. The app talks to SoundCloud (through SoundCloud Desktop's 
 | ← → | Jump 5 seconds |
 | ⌘/Ctrl + ← → | Previous or next song |
 | ⌘/Ctrl + K | Search |
+| ⌘/Ctrl + F | Search in the open list |
 | ⌘/Ctrl + L | Now playing |
 | B | Next background, while now playing is open |
 | Esc | Close now playing |

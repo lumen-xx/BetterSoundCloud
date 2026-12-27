@@ -247,6 +247,16 @@ impl Backend {
         }
     }
 
+    /// Which of these songs to begin with: one that can start at once, if that is quickly known.
+    pub async fn quickest(self, urns: Vec<String>) -> usize {
+        const PATIENCE: std::time::Duration = std::time::Duration::from_millis(800);
+        let Self::Relay(relay) = self else {
+            return 0;
+        };
+        let ready = tokio::time::timeout(PATIENCE, relay.first_ready(&urns)).await;
+        ready.ok().flatten().unwrap_or(0)
+    }
+
     /// Downloads a song into `stream`, until nobody wants it any more.
     pub async fn audio(self, track: Track, stream: Stream) -> Result<Audio, Error> {
         let result = tokio::select! {

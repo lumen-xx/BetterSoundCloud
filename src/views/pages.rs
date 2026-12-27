@@ -201,7 +201,8 @@ fn header<'a>(
             space().height(6),
             tools.map(|tools| tools.align_y(Alignment::Center)),
         ]
-        .spacing(5),
+        .spacing(5)
+        .width(Fill),
     ]
     .spacing(24)
     .align_y(Alignment::Center)
@@ -221,6 +222,45 @@ fn play_buttons<'a>(list: List) -> Row<'a, Message> {
         rows::plain_button("Shuffle", Message::PlayAll(list, true)),
     ]
     .spacing(8)
+}
+
+/// Searches the songs of the open list while typing.
+fn filter<'a>(app: &'a App, hint: &'a str) -> Element<'a, Message> {
+    let field = text_input(hint, &app.filter)
+        .id(iced::widget::Id::new(crate::app::FILTER))
+        .on_input(Message::Filter)
+        .size(13)
+        .padding(iced::Padding {
+            top: 7.0,
+            right: 32.0,
+            bottom: 7.0,
+            left: 32.0,
+        })
+        .style(|theme, status| {
+            let mut style = theme::field(theme, status);
+            style.border.radius = 100.0.into();
+            style
+        });
+    let clear = (!app.filter.is_empty())
+        .then(|| icon_button(Icon::X, 12.0, MUTED).on_press(Message::Filter(String::new())));
+    let marks = row![icon(Icon::Search, 14.0, MUTED), space::horizontal(), clear]
+        .align_y(Alignment::Center);
+    let marks = container(marks)
+        .padding(iced::Padding {
+            left: 11.0,
+            right: 4.0,
+            ..iced::Padding::ZERO
+        })
+        .center_y(Fill);
+    container(stack![field, marks]).max_width(240).into()
+}
+
+fn nothing_found<'a>() -> Element<'a, Message> {
+    notice(
+        Icon::Search,
+        "Nothing found",
+        "Try fewer letters, or another word from the name.",
+    )
 }
 
 /// Loads the next songs shortly before the end of the list comes into view.
@@ -349,20 +389,21 @@ fn discover(app: &App) -> Element<'_, Message> {
 
 fn library(app: &App) -> Element<'_, Message> {
     let songs = |slot, name, page, list: List| {
+        let songs = app.list(&list);
         let tiles: Vec<_> = app
-            .list(&list)
-            .iter()
+            .matches(&list)
+            .into_iter()
             .take(20)
-            .enumerate()
-            .map(|(at, track)| rows::tile(app, track, Message::Play(list.clone(), at)))
+            .map(|at| rows::tile(app, &songs[at], Message::Play(list.clone(), at)))
             .collect();
         (!tiles.is_empty()).then(|| shelf(slot, name, Some(page), None, tiles))
     };
+    let playlists = app.playlists.ready().into_iter().flatten();
     let playlists: Vec<_> = app
-        .playlists
-        .ready()
+        .found(playlists, |playlist| {
+            [&playlist.title, &playlist.user.username]
+        })
         .into_iter()
-        .flatten()
         .map(|playlist| rows::playlist_tile(app, playlist))
         .collect();
     let shelves: Vec<Element<'_, Message>> = [
@@ -380,6 +421,7 @@ fn library(app: &App) -> Element<'_, Message> {
         .any(|list| matches!(list, Remote::Loading));
     let content: Element<'_, Message> = match (shelves.is_empty(), loading) {
         (true, true) => rows::waiting_tiles(),
+        (true, false) if !app.filter.is_empty() => nothing_found(),
         (true, false) => notice(
             Icon::Library,
             "Your library is empty",
@@ -387,7 +429,13 @@ fn library(app: &App) -> Element<'_, Message> {
         ),
         _ => Column::with_children(shelves).spacing(26).into(),
     };
-    padded(app, column![title("Library"), content].spacing(20))
+    let top = row![
+        title("Library"),
+        space::horizontal(),
+        filter(app, "Search your library"),
+    ]
+    .align_y(Alignment::Center);
+    padded(app, column![top, content].spacing(20))
 }
 
 fn likes(app: &App) -> Element<'_, Message> {
@@ -415,7 +463,11 @@ fn likes(app: &App) -> Element<'_, Message> {
         "Your collection",
         "Liked songs",
         rows::count(count, "song"),
-        Some(play_buttons(List::Likes)),
+        Some(
+            play_buttons(List::Likes)
+                .push(space::horizontal())
+                .push(filter(app, "Search your likes")),
+        ),
     );
     padded(app, column![header, list].spacing(26))
 }
@@ -432,7 +484,11 @@ fn recent(app: &App) -> Element<'_, Message> {
         "Your collection",
         "Recently played",
         rows::count(app.list(&List::Recent).len() as u64, "song"),
-        Some(play_buttons(List::Recent)),
+        Some(
+            play_buttons(List::Recent)
+                .push(space::horizontal())
+                .push(filter(app, "Search these songs")),
+        ),
     );
     padded(app, column![header, list].spacing(26))
 }
@@ -446,8 +502,14 @@ fn playlists(app: &App) -> Element<'_, Message> {
             "Create one above, or add a song to a new one from its menu.",
         ),
         |playlists| {
-            let tiles = playlists
-                .iter()
+            let found = app.found(playlists, |playlist| {
+                [&playlist.title, &playlist.user.username]
+            });
+            if found.is_empty() {
+                return nothing_found();
+            }
+            let tiles = found
+                .into_iter()
                 .map(|playlist| rows::playlist_tile(app, playlist));
             Row::with_children(tiles)
                 .spacing(8)
@@ -459,8 +521,10 @@ fn playlists(app: &App) -> Element<'_, Message> {
     let top = row![
         title("Playlists"),
         space::horizontal(),
-        container(rows::new_playlist(app, None)).max_width(340),
+        filter(app, "Search playlists and albums"),
+        container(rows::new_playlist(app, None)).max_width(300),
     ]
+    .spacing(12)
     .align_y(Alignment::Center);
     padded(app, column![top, grid].spacing(20))
 }
@@ -550,7 +614,9 @@ fn downloads(app: &App) -> Element<'_, Message> {
     } else {
         play_buttons(List::Downloads)
     }
-    .push(icon_button(Icon::FolderOpen, 16.0, MUTED).on_press(Message::OpenFolder));
+    .push(icon_button(Icon::FolderOpen, 16.0, MUTED).on_press(Message::OpenFolder))
+    .push((!empty).then(space::horizontal))
+    .push((!empty).then(|| filter(app, "Search downloads")));
     let header = header(
         badge(Icon::Download),
         "On this computer",
@@ -636,7 +702,9 @@ fn playlist<'a>(app: &'a App, urn: &'a str) -> Element<'a, Message> {
         .push((!playlist.permalink_url.is_empty()).then(|| {
             icon_button(Icon::ExternalLink, 15.0, MUTED)
                 .on_press(Message::OpenLink(playlist.permalink_url.clone()))
-        }));
+        }))
+        .push(space::horizontal())
+        .push(filter(app, "Search this playlist"));
     let header = header(
         rows::cover(app, playlist.artwork_url.as_deref(), 140.0, 8.0),
         kind,
@@ -759,7 +827,12 @@ fn profile(app: &App) -> Element<'_, Message> {
             header,
             about.map(|text| container(label(text, 14.0, MUTED).line_height(1.5)).max_width(620)),
             edit,
-            strong("Your tracks", 20.0),
+            row![
+                strong("Your tracks", 20.0),
+                space::horizontal(),
+                (!app.list(&List::Mine).is_empty()).then(|| filter(app, "Search your tracks")),
+            ]
+            .align_y(Alignment::Center),
             tracks,
         ]
         .spacing(20),
