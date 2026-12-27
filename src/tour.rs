@@ -121,7 +121,6 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
         }
         "sync-late" => app.update(Message::SyncTried(Ok(crate::api::model::Waiting {
             pending_count: 4,
-            retry_in_sec: 74,
             ..Default::default()
         }))),
         "synced" => app.update(Message::SyncTried(Ok(Default::default()))),

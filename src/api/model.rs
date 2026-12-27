@@ -229,8 +229,6 @@ pub struct Waiting {
     pub failed_count: u32,
     #[serde(alias = "deadCount", deserialize_with = "nullable")]
     pub dead_count: u32,
-    #[serde(alias = "retryInSec", deserialize_with = "nullable")]
-    pub retry_in_sec: u32,
     #[serde(alias = "needsRelogin", deserialize_with = "nullable")]
     pub needs_relogin: bool,
 }

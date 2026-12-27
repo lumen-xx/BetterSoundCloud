@@ -556,25 +556,34 @@ async fn syncing_shows_that_it_works_and_what_came_of_it() {
     let held = Waiting {
         pending_count: 4,
         delayed_count: 4,
-        retry_in_sec: 74,
         ..Waiting::default()
     };
     let mut app = demo_app();
     drop(app.update(Message::Go(Page::Settings)));
     app.now += std::time::Duration::from_secs(1);
     drop(app.update(Message::Synced(Ok(held.clone()))));
-    let line = "4 likes or playlist changes not on your SoundCloud account yet, next try in 2 min";
+    let line = "The server hasn't sent 4 likes or playlist changes yet";
     assert!(shows(&app, line));
-    click(&mut app, "Sync now");
-    assert!(shows(&app, "Syncing with SoundCloud…"));
-    assert!(!shows(&app, "Sync now") && !shows(&app, line));
+    click(&mut app, "Check");
+    assert!(shows(&app, "Checking with the server…"));
+    assert!(!shows(&app, "Check") && !shows(&app, line));
     // A check in the background doesn't end it.
     drop(app.update(Message::Synced(Ok(held.clone()))));
     assert!(matches!(app.syncing, Syncing::Busy(_)));
     drop(app.update(Message::SyncTried(Ok(held))));
     assert!(shows(
         &app,
-        "Not synced: the server still holds back 4 likes or playlist changes, next try in 2 min"
+        "Just checked: the server hasn't sent 4 likes or playlist changes yet"
+    ));
+    // Trying again is only offered where it does something.
+    assert!(!shows(&app, "Try again"));
+    drop(app.update(Message::SyncTried(Ok(Waiting {
+        failed_count: 1,
+        ..Waiting::default()
+    }))));
+    assert!(shows(
+        &app,
+        "1 like or playlist change did not reach SoundCloud"
     ));
     click(&mut app, "Try again");
     drop(app.update(Message::SyncTried(Err(Error::Status(500)))));

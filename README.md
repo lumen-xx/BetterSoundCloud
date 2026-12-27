@@ -25,7 +25,7 @@ A minimal desktop player for SoundCloud, written entirely in Rust with [iced](ht
 - **Shuffle** any section on Discover.
 - **Search inside** your likes, playlists, library, recently played and downloads, even with typing mistakes.
 - **Search** for songs, playlists and albums.
-- **Sync you can check**: Settings shows whether your likes and playlist changes have reached SoundCloud, and tries again when you ask.
+- **Sync you can check**: Settings shows whether your likes and playlist changes have reached SoundCloud or still wait on the sync server, which can take hours.
 - Right-click any song, or use its three dots, to play it next, like it or add it to a playlist.
 - On macOS, closing the window keeps the music playing. Click the Dock icon to get it back, or press ⌘Q to quit.
 - Playlist editing, queue, shuffle, repeat, equalizer presets, media keys, and updates from GitHub.

@@ -174,11 +174,11 @@ impl Backend {
         }
     }
 
-    /// Asks for the waiting changes to be sent now, and watches for a while whether they are.
+    /// Looks whether changes are waiting, and has the ones the server gave up on sent again.
     pub async fn sync_now(self) -> Result<Waiting, Error> {
         let pause = |seconds| tokio::time::sleep(std::time::Duration::from_secs(seconds));
         let mut sync = self.clone().sync().await?;
-        if sync.waiting() == 0 {
+        if sync.stuck() == 0 {
             // Long enough to be seen.
             pause(1).await;
             return Ok(sync);

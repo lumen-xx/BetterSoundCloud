@@ -927,17 +927,17 @@ fn sync_state(app: &App) -> Element<'_, Message> {
         1 => "1 like or playlist change".to_owned(),
         count => format!("{count} likes or playlist changes"),
     };
-    let next = match app.sync.as_ref().map_or(0, |sync| sync.retry_in_sec) {
-        seconds if seconds > 0 => format!("next try in {} min", seconds.div_ceil(60)),
-        _ => "next try soon".into(),
-    };
+    // Trying again only moves changes the server has given up on. The others it sends when it
+    // wants to, so nothing here promises a time.
+    let given_up = app.sync.as_ref().is_some_and(|sync| sync.stuck() > 0);
+    let held = format!("server hasn't sent {changes} yet");
     let relogin = app.sync.as_ref().is_some_and(|sync| sync.needs_relogin);
     let sign = |glyph, color| Some(Element::from(theme::icon(glyph, 13.0, color)));
     let (sign, text, action) = match &app.syncing {
         Syncing::Busy(since) => {
             let age = app.now.saturating_duration_since(*since).as_secs_f32();
             let sign = Some(crate::widgets::spinner::spinner(age, 13.0));
-            (sign, "Syncing with SoundCloud…".to_owned(), None)
+            (sign, "Checking with the server…".to_owned(), None)
         }
         _ if relogin => (
             sign(Icon::CircleAlert, TEXT),
@@ -949,24 +949,29 @@ fn sync_state(app: &App) -> Element<'_, Message> {
             format!("Sync failed: {reason}"),
             Some(("Try again", Message::SyncNow)),
         ),
-        Syncing::Late => (
+        _ if given_up => (
             sign(Icon::CircleAlert, TEXT),
-            format!("Not synced: the server still holds back {changes}, {next}"),
+            format!("{changes} did not reach SoundCloud"),
             Some(("Try again", Message::SyncNow)),
+        ),
+        Syncing::Late => (
+            sign(Icon::Clock, MUTED),
+            format!("Just checked: the {held}"),
+            Some(("Check again", Message::SyncNow)),
         ),
         Syncing::Done => (
             sign(Icon::Check, theme::accent()),
             "Synced: everything is on your SoundCloud account".into(),
-            Some(("Sync now", Message::SyncNow)),
+            Some(("Check again", Message::SyncNow)),
         ),
         Syncing::Idle => (
             None,
             match waiting {
                 _ if app.sync.is_none() => "Checking…".into(),
                 0 => "Your likes and playlists are on your SoundCloud account".into(),
-                _ => format!("{changes} not on your SoundCloud account yet, {next}"),
+                _ => format!("The {held}"),
             },
-            Some(("Sync now", Message::SyncNow)),
+            Some(("Check", Message::SyncNow)),
         ),
     };
     let detail = row![sign, label(text, 12.0, MUTED)]
