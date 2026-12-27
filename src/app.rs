@@ -452,7 +452,7 @@ pub struct App {
     /// Where the lyrics are scrolled to, easing towards the current line.
     pub scroll: f32,
     /// The time of the moving shapes; it runs faster while the music is loud.
-    pub flow: f32,
+    pub flow: crate::widgets::blobs::Flow,
     pub scene_menu: bool,
     pub scene_from: Scene,
     pub scene_fade: Animation<bool>,
@@ -606,7 +606,7 @@ impl App {
             panel: None,
             lyrics: Lyrics::Off,
             scroll: 0.0,
-            flow: 0.0,
+            flow: crate::widgets::blobs::Flow::default(),
             previous_art: None,
             art_fade: Animation::new(true)
                 .duration(Duration::from_millis(900))
@@ -1342,11 +1342,11 @@ impl App {
             .min(0.1);
         self.now = now;
         self.player.animate();
-        self.flow += elapsed
-            * match self.player.phase {
-                Phase::Playing => 0.7 + self.player.bass() * 1.8,
-                _ => 0.2,
-            };
+        let pace = match self.player.phase {
+            Phase::Playing => 0.7 + self.player.bass() * 1.8,
+            _ => 0.2,
+        };
+        self.flow.go_on(elapsed * pace);
         if let Lyrics::Synced(lines) = &self.lyrics {
             let target = crate::views::now_playing::lyric_offset(self, lines);
             self.scroll += (target - self.scroll) * (1.0 - (-elapsed * 6.0).exp());
