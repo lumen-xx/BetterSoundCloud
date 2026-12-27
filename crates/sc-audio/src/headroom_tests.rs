@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 use rodio::buffer::SamplesBuffer;
 
 use crate::effects::{EffectsParams, EffectsSource};
-use crate::eq::{EqSource, GainSource};
+use crate::eq::{EqSource, Gain, GainSource};
 use crate::master::{Master, Render};
 use crate::pitch::PitchSource;
 use crate::types::{EQ_BANDS, EqParams};
@@ -83,7 +83,7 @@ pub fn chain(samples: Vec<f32>, gains: [f64; EQ_BANDS], preamp: f64, volume: f32
     let ratio = Arc::new(AtomicU32::new(1.0f32.to_bits()));
     EffectsSource::new(
         EqSource::new(
-            PitchSource::new(GainSource::new(buffer(samples), 1.0), ratio),
+            PitchSource::new(GainSource::new(buffer(samples), Gain::new(1.0)), ratio),
             params,
         ),
         Arc::new(EffectsParams::new()),

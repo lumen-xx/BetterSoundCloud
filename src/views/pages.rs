@@ -8,7 +8,7 @@ use lucide_icons::Icon;
 use super::{notice, padded, rows};
 use crate::api::auth::REDIRECT_URI;
 use crate::api::model::{Playlist, Waiting};
-use crate::app::{App, Find, List, Message, Page, Popup, Remote, Session};
+use crate::app::{App, Find, List, Message, Page, Popup, Remote, Session, Syncing};
 use crate::art::Size;
 use crate::store::{Accent, Backdrop, Equalizer, Palette};
 use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, sides, strong};
@@ -846,34 +846,73 @@ fn backdrops(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// Whether the likes and playlist changes made here have reached SoundCloud.
-fn sync_state(sync: Option<&Waiting>) -> (String, Option<(&'static str, Message)>) {
-    let Some(sync) = sync else {
-        return ("Checking…".into(), None);
+/// Whether the likes and playlist changes made here have reached SoundCloud: a sign, a sentence
+/// and what can be done.
+fn sync_state(app: &App) -> Element<'_, Message> {
+    let waiting = app.sync.as_ref().map_or(0, Waiting::waiting);
+    let changes = match waiting {
+        1 => "1 like or playlist change".to_owned(),
+        count => format!("{count} likes or playlist changes"),
     };
-    let again = Some(("Send again", Message::SyncCheck(true)));
-    if sync.needs_relogin {
-        return (
+    let next = match app.sync.as_ref().map_or(0, |sync| sync.retry_in_sec) {
+        seconds if seconds > 0 => format!("next try in {} min", seconds.div_ceil(60)),
+        _ => "next try soon".into(),
+    };
+    let relogin = app.sync.as_ref().is_some_and(|sync| sync.needs_relogin);
+    let sign = |glyph, color| Some(Element::from(theme::icon(glyph, 13.0, color)));
+    let (sign, text, action) = match &app.syncing {
+        Syncing::Busy(since) => {
+            let age = app.now.saturating_duration_since(*since).as_secs_f32();
+            let sign = Some(crate::widgets::spinner::spinner(age, 13.0));
+            (sign, "Syncing with SoundCloud…".to_owned(), None)
+        }
+        _ if relogin => (
+            sign(Icon::CircleAlert, TEXT),
             "SoundCloud wants you to sign in again before it takes your likes and playlists".into(),
             Some(("Sign in again", Message::SignIn)),
-        );
-    }
-    let changes = rows::count(u64::from(sync.waiting()), "change");
-    match sync.waiting() {
-        0 => (
-            "Your likes and playlists are on your account".into(),
-            Some(("Check", Message::SyncCheck(false))),
         ),
-        _ if sync.stuck() > 0 => (format!("{changes} didn't reach SoundCloud yet"), again),
-        _ if sync.retry_in_sec > 0 => (
-            format!(
-                "{changes} waiting for SoundCloud, next try in {} min",
-                sync.retry_in_sec.div_ceil(60)
-            ),
-            again,
+        Syncing::Failed(reason) => (
+            sign(Icon::CircleAlert, TEXT),
+            format!("Sync failed: {reason}"),
+            Some(("Try again", Message::SyncNow)),
         ),
-        _ => (format!("{changes} on the way to SoundCloud"), None),
-    }
+        Syncing::Late => (
+            sign(Icon::CircleAlert, TEXT),
+            format!("Not synced: the server still holds back {changes}, {next}"),
+            Some(("Try again", Message::SyncNow)),
+        ),
+        Syncing::Done => (
+            sign(Icon::Check, theme::accent()),
+            "Synced: everything is on your SoundCloud account".into(),
+            Some(("Sync now", Message::SyncNow)),
+        ),
+        Syncing::Idle => (
+            None,
+            match waiting {
+                _ if app.sync.is_none() => "Checking…".into(),
+                0 => "Your likes and playlists are on your SoundCloud account".into(),
+                _ => format!("{changes} not on your SoundCloud account yet, {next}"),
+            },
+            Some(("Sync now", Message::SyncNow)),
+        ),
+    };
+    let detail = row![sign, label(text, 12.0, MUTED)]
+        .spacing(7)
+        .align_y(Alignment::Center);
+    row![
+        column![label("Sync with SoundCloud", 14.0, TEXT), detail]
+            .spacing(3)
+            .width(Fill),
+        // Keeps the line as high as with a button.
+        container(row![
+            action.map(|(name, message)| rows::plain_button(name, message))
+        ])
+        .height(32)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(20)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn settings(app: &App) -> Element<'_, Message> {
@@ -978,11 +1017,7 @@ fn settings(app: &App) -> Element<'_, Message> {
         ),
     };
 
-    let sync = app.user().map(|_| {
-        let (state, action) = sync_state(app.sync.as_ref());
-        let action = action.map(|(name, message)| rows::plain_button(name, message));
-        option("Sync with SoundCloud", state, row![action])
-    });
+    let sync = app.user().map(|_| sync_state(app));
 
     padded(
         app,

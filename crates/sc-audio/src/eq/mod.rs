@@ -13,7 +13,7 @@ use crate::types::{ChannelCount, EQ_BANDS, EqParams, SampleRate, frames_in};
 use curve::band_coefficients;
 
 pub use curve::{band_gains, resolve_preamp};
-pub use gain::GainSource;
+pub use gain::{Gain, GainSource};
 pub use preset::{EqFormat, EqImport, decode, import};
 
 pub fn auto_preamp(gains: &[f64]) -> f64 {

@@ -4,6 +4,8 @@ pub enum Error {
     Read { path: String, message: String },
     #[error("failed to decode: {0}")]
     Decode(String),
+    #[error("the download broke off")]
+    Interrupted,
     #[error("no track is loaded")]
     NoTrack,
     #[error("seek to {position:.1}s failed: {message}")]

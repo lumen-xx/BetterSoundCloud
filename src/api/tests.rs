@@ -245,15 +245,10 @@ async fn an_hls_track_is_fetched_in_order_retried_and_decodes() {
     let manifest = format!("{cdn}/a/list.m3u8");
     let (base, _) = serve(move |_, _| json(json!({"hls_aac_160_url": manifest}))).await;
     let (client, _) = client(&base, now() + 3000);
-    let progress = StdMutex::new(0.0);
-    let audio = client
-        .audio("soundcloud:tracks:1", |value| {
-            *progress.lock().unwrap() = value
-        })
-        .await
-        .unwrap();
+    let stream = sc_audio::Stream::default();
+    let audio = client.audio("soundcloud:tracks:1", &stream).await.unwrap();
     assert_eq!(&audio[..], M4A);
-    assert_eq!(*progress.lock().unwrap(), 1.0);
+    assert_eq!(stream.progress(), 1.0);
     assert!(
         cdn_log
             .lock()
@@ -397,10 +392,30 @@ async fn relay_audio_arrives_whole_and_reports_refusals() {
     })
     .await;
     let (relay, _) = relay(&base, Some("s"));
-    let audio = relay.audio("soundcloud:tracks:7", |_| ()).await.unwrap();
+    let audio = relay
+        .audio("soundcloud:tracks:7", &Default::default())
+        .await
+        .unwrap();
     assert_eq!(audio.len(), 5000);
-    let refused = relay.audio("soundcloud:tracks:8", |_| ()).await;
+    let refused = relay
+        .audio("soundcloud:tracks:8", &Default::default())
+        .await;
     assert_eq!(refused, Err(Error::Status(403)));
+}
+
+#[tokio::test]
+async fn relay_prefers_songs_that_are_kept_ready() {
+    let (base, log) = serve(|request, _| match request.line.as_str() {
+        "GET /store/soundcloud_tracks_7.m4a" => (200, vec![9; 4000]),
+        _ => (500, Vec::new()),
+    })
+    .await;
+    let (relay, _) = relay(&base, Some("s"));
+    let stream = sc_audio::Stream::default();
+    let audio = relay.audio("soundcloud:tracks:7", &stream).await.unwrap();
+    assert_eq!(audio.len(), 4000);
+    assert_eq!(stream.progress(), 1.0);
+    assert_eq!(log.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

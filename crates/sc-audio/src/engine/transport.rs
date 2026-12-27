@@ -11,6 +11,10 @@ use crate::output::Command;
 impl Engine {
     pub fn play(&self) {
         let core = &self.core;
+        if self.play_later(true) {
+            core.emit(Event::Playing);
+            return;
+        }
         if core.device_error.load(Ordering::Relaxed) {
             core.commands.send(Command::Reconnect).ok();
         }
@@ -27,6 +31,10 @@ impl Engine {
 
     pub fn pause(&self) {
         let core = &self.core;
+        if self.play_later(false) {
+            core.emit(Event::Paused);
+            return;
+        }
         if let Some(player) = core.player.lock().unwrap().as_ref() {
             player.pause();
             player.seek.hold();
@@ -56,6 +64,7 @@ impl Engine {
             old.player.stop();
         }
         *core.source_bytes.lock().unwrap() = None;
+        *core.growing.lock().unwrap() = None;
         core.emit(Event::Stopped);
     }
 
@@ -72,10 +81,13 @@ impl Engine {
         let _transport = core.transport.lock().unwrap();
         self.suppress_ended();
         let position = position.max(0.0);
+        if self.seek_later(position) {
+            return Ok(());
+        }
         let live = {
             let slot = core.player.lock().unwrap();
             slot.as_ref()
-                .filter(|player| !player.empty() && !player.is_paused())
+                .filter(|player| !player.growing && !player.empty() && !player.is_paused())
                 .map(|player| (player.id, player.seek.clone()))
         };
         if let Some((id, seek)) = live {
@@ -143,10 +155,14 @@ impl Engine {
             let Some(player) = slot.as_ref() else {
                 return Ok(());
             };
+            let position = core.source_pos(player);
             let Some(bytes) = core.source_bytes.lock().unwrap().clone() else {
+                drop(slot);
+                self.seek_later(position);
+                core.device_error.store(false, Ordering::Relaxed);
                 return Ok(());
             };
-            (player.id, core.source_pos(player), bytes)
+            (player.id, position, bytes)
         };
 
         let volume = *core.volume.lock().unwrap();

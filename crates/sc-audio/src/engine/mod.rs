@@ -3,6 +3,9 @@ mod core;
 #[cfg(test)]
 mod device_tests;
 mod devices;
+mod growing;
+#[cfg(test)]
+mod growing_tests;
 mod load;
 #[cfg(test)]
 mod reconnect_tests;

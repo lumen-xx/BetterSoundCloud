@@ -3,7 +3,7 @@ use std::time::Duration;
 use rodio::Source;
 
 use super::cache::AnalysisCache;
-use super::{Bytes, open_decoder, scanned_duration};
+use super::{Bytes, Stream, open_decoder, scanned_duration};
 use crate::error::Error;
 
 const CACHE_VERSION: u8 = 3;
@@ -42,6 +42,18 @@ pub fn resolve_gain_checked(
         cache.write(CACHE_EXTENSION, &format!("{CACHE_VERSION}:{gain:.6}"));
     }
     Ok(gain)
+}
+
+/// A first guess for a song that is still being downloaded: known, or measured from its
+/// beginning. A quiet intro is not made louder, because the song may well become loud.
+pub fn beginning_gain(stream: &Stream, cache: Option<&AnalysisCache>) -> f32 {
+    cache.and_then(read_cached).unwrap_or_else(|| {
+        stream
+            .beginning()
+            .open()
+            .and_then(|source| gain_from_samples(source, None, &mut || true))
+            .map_or(1.0, |gain| gain.min(1.0))
+    })
 }
 
 fn read_cached(cache: &AnalysisCache) -> Option<f32> {

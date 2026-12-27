@@ -68,7 +68,8 @@ pub fn set_enabled(core: &Arc<Core>, enabled: bool) {
 pub fn scan(core: &Arc<Core>) {
     let (track, cache) = {
         let mut silence = core.silence.lock().unwrap();
-        if !silence.enabled || silence.scanned_track == Some(silence.track) {
+        let here = core.source_bytes.lock().unwrap().is_some();
+        if !here || !silence.enabled || silence.scanned_track == Some(silence.track) {
             return;
         }
         silence.scanned_track = Some(silence.track);

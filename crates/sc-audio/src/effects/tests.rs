@@ -394,7 +394,7 @@ fn pause_lets_reverb_tail_ring_out_without_clicking() {
     }));
     let speed = Arc::new(std::sync::atomic::AtomicU64::new(1.0f64.to_bits()));
     let built = create_player(
-        &bytes,
+        &crate::decode::Material::Whole(bytes.clone()),
         &mix,
         OutputFormat {
             channels: 2,

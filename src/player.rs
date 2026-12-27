@@ -1,10 +1,8 @@
 //! Joins the queue, the audio engine and the tracks held in memory.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
-use sc_audio::{Crossfade, Curve, Engine, EngineConfig, Event, Input, LoadOptions};
+use sc_audio::{Crossfade, Curve, Engine, EngineConfig, Event, Input, LoadOptions, Stream};
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
 use crate::api::Audio;
@@ -26,20 +24,6 @@ pub enum Phase {
     Paused,
 }
 
-/// Shared with a running download.
-#[derive(Debug, Clone, Default)]
-pub struct Progress(Arc<AtomicU32>);
-
-impl Progress {
-    pub fn set(&self, value: f32) {
-        self.0.store(value.to_bits(), Ordering::Relaxed);
-    }
-
-    pub fn get(&self) -> f32 {
-        f32::from_bits(self.0.load(Ordering::Relaxed))
-    }
-}
-
 pub enum Signal {
     Ended,
     Failed(String),
@@ -48,7 +32,7 @@ pub enum Signal {
 /// Everything `Engine::load` needs, so it can run off the UI thread.
 pub struct Load {
     engine: Engine,
-    audio: Audio,
+    input: Input,
     options: LoadOptions,
     pub generation: u64,
 }
@@ -58,11 +42,7 @@ const AHEAD: usize = 3;
 
 impl Load {
     pub async fn run(self) -> Result<Option<f64>, String> {
-        match self
-            .engine
-            .load(Input::Bytes(self.audio), self.options)
-            .await
-        {
+        match self.engine.load(self.input, self.options).await {
             Ok(loaded) => Ok(loaded.duration),
             Err(error) => Err(error.to_string()),
         }
@@ -84,7 +64,9 @@ pub struct Player {
     /// Where the current song goes on once it plays: after a restart, or moved there meanwhile.
     resume: Option<(String, f64)>,
     ready: HashMap<String, Audio>,
-    loading: HashMap<String, Progress>,
+    loading: HashMap<String, Stream>,
+    /// The current song is being opened while it is still downloading.
+    opening: bool,
 }
 
 impl Player {
@@ -107,6 +89,7 @@ impl Player {
             resume: None,
             ready: HashMap::new(),
             loading: HashMap::new(),
+            opening: false,
         };
         player.apply(settings);
         player
@@ -128,6 +111,7 @@ impl Player {
         self.generation += 1;
         self.phase = Phase::Loading;
         self.hold = false;
+        self.opening = false;
         self.duration = track.duration as f64 / 1000.0;
         self.resume = self.resume.take().filter(|(urn, _)| *urn == track.urn);
         if !self.ready.contains_key(&track.urn) {
@@ -140,20 +124,64 @@ impl Player {
     /// The load for the current track, once its audio is in memory.
     pub fn load(&mut self, fade: Option<f64>) -> Option<Load> {
         let audio = self.ready.get(&self.queue.current()?.urn)?.clone();
-        Some(Load {
+        // Nothing of the beginning is heard before it moves on.
+        let paused = self.hold || self.resume.is_some();
+        Some(self.load_with(Input::Bytes(audio), paused, fade))
+    }
+
+    /// The load for the current track while it is still being downloaded.
+    pub fn stream(&mut self) -> Option<Load> {
+        let stream = self.loading.get(&self.queue.current()?.urn)?.clone();
+        self.opening = true;
+        // It begins once it is loaded: whoever clicked may have paused it until then.
+        Some(self.load_with(Input::Stream(stream), true, None))
+    }
+
+    fn load_with(&self, input: Input, start_paused: bool, fade: Option<f64>) -> Load {
+        Load {
             engine: self.engine.clone(),
-            audio,
+            input,
             options: LoadOptions {
-                // Nothing of the beginning is heard before it moves on.
-                start_paused: self.hold || self.resume.is_some(),
+                start_paused,
                 cache_key: None,
                 crossfade: fade.map(|seconds| Crossfade {
                     ms: (seconds * 1000.0) as u64,
                     curve: Curve::EqualPower,
                 }),
+                expected_duration: Some(self.duration).filter(|seconds| *seconds > 0.0),
             },
             generation: self.generation,
-        })
+        }
+    }
+
+    /// Whether the current song is being opened from its download already.
+    pub fn is_opening(&self) -> bool {
+        self.opening
+    }
+
+    /// The current song couldn't be opened. True if its download may still bring it.
+    pub fn not_opened(&mut self) -> bool {
+        self.opening = false;
+        self.is_coming()
+    }
+
+    /// Whether the current song is still being downloaded.
+    fn is_coming(&self) -> bool {
+        self.queue
+            .current()
+            .is_some_and(|track| self.loading.contains_key(&track.urn))
+    }
+
+    /// Gives the current song the whole connection.
+    pub fn stop_downloads(&mut self, keep: Option<&str>) {
+        let current = self.queue.current().map(|track| track.urn.clone());
+        self.loading.retain(|urn, stream| {
+            let wanted = current.as_ref() == Some(urn) || keep == Some(urn);
+            if !wanted {
+                stream.cancel();
+            }
+            wanted
+        });
     }
 
     pub fn loaded(&mut self, duration: Option<f64>) {
@@ -173,7 +201,10 @@ impl Player {
             if !self.hold {
                 self.engine.play();
             }
+        } else if std::mem::take(&mut self.opening) && !self.hold {
+            self.engine.play();
         }
+        self.opening = false;
         if self.hold {
             self.engine.pause();
         }
@@ -221,6 +252,9 @@ impl Player {
     /// The first of the next tracks that isn't here yet, unless one is on its way: they come one
     /// after the other, so the very next one is there first.
     pub fn wanted(&self) -> Option<Track> {
+        if self.is_coming() {
+            return None;
+        }
         self.queue
             .ahead(AHEAD)
             .into_iter()
@@ -229,33 +263,45 @@ impl Player {
     }
 
     /// Registers a download, unless the audio is here or on its way.
-    pub fn claim(&mut self, track: &Track) -> Option<Progress> {
+    pub fn claim(&mut self, track: &Track) -> Option<Stream> {
         if self.ready.contains_key(&track.urn) || self.loading.contains_key(&track.urn) {
             return None;
         }
-        let progress = Progress::default();
-        self.loading.insert(track.urn.clone(), progress.clone());
-        Some(progress)
+        let stream = Stream::default();
+        self.loading.insert(track.urn.clone(), stream.clone());
+        Some(stream)
     }
 
-    pub fn fetched(&mut self, urn: &str, audio: Option<Audio>) {
+    pub fn fetched(&mut self, urn: &str, audio: Audio) {
         self.loading.remove(urn);
-        if let Some(audio) = audio {
-            self.ready.insert(urn.to_owned(), audio);
+        self.ready.insert(urn.to_owned(), audio);
+    }
+
+    /// Forgets a failed download. False if it was a skipped one that nobody waits for.
+    pub fn lost(&mut self, urn: &str) -> bool {
+        let failed = self.loading.get(urn).is_some_and(Stream::has_failed);
+        if failed {
+            self.loading.remove(urn);
         }
+        failed
+    }
+
+    /// Lets the download of this song fail.
+    #[cfg(test)]
+    pub fn break_off(&self, urn: &str) {
+        self.loading[urn].fail();
     }
 
     pub fn is_current(&self, urn: &str) -> bool {
         self.queue.current().is_some_and(|track| track.urn == urn)
     }
 
-    /// Download progress of the current track while it is not playing yet.
+    /// Download progress of the current track while nothing can be heard because of it.
     pub fn buffering(&self) -> Option<f32> {
-        let track = self
-            .queue
-            .current()
-            .filter(|_| self.phase == Phase::Loading)?;
-        Some(self.loading.get(&track.urn).map_or(1.0, Progress::get))
+        let waits = self.phase == Phase::Loading
+            || (self.phase == Phase::Playing && self.engine.is_waiting());
+        let track = self.queue.current().filter(|_| waits)?;
+        Some(self.loading.get(&track.urn).map_or(1.0, Stream::progress))
     }
 
     pub fn position(&self) -> f64 {
@@ -310,6 +356,12 @@ impl Player {
     }
 
     pub fn signals(&mut self) -> Vec<Signal> {
+        // The exact length is only known once a download is complete.
+        if matches!(self.phase, Phase::Playing | Phase::Paused)
+            && let Some(duration) = self.engine.duration().filter(|seconds| *seconds > 0.0)
+        {
+            self.duration = duration;
+        }
         let mut signals = Vec::new();
         loop {
             match self.events.try_recv() {
@@ -377,7 +429,7 @@ mod tests {
     }
 
     fn arrive(player: &mut Player, urn: &str, seconds: f32) {
-        player.fetched(urn, Some(demo::tone(3, seconds)));
+        player.fetched(urn, demo::tone(3, seconds));
     }
 
     #[tokio::test]
@@ -408,6 +460,55 @@ mod tests {
         assert!(switched);
         assert!(silent_gap.as_millis() < 20, "{silent_gap:?} of silence");
         assert!(player.engine.position() > 0.5);
+    }
+
+    #[tokio::test]
+    async fn a_song_plays_while_the_rest_of_it_still_comes() {
+        let mut player = player(2);
+        let track = player.queue.current().unwrap().clone();
+        assert!(player.start(None).is_none());
+        let stream = player.claim(&track).unwrap();
+        let load = player.stream().unwrap();
+        assert!(player.is_opening());
+        let audio = demo::tone(3, 8.0);
+        let part = audio.len() / 2;
+        stream.push(&audio[..part]);
+        player.loaded(load.run().await.unwrap());
+        assert!(player.engine.is_playing() && !player.is_opening());
+        assert!(player.wanted().is_none(), "the current song comes first");
+        stream.push(&audio[part..]);
+        player.fetched("0", stream.finish());
+        assert_eq!(player.wanted().unwrap().urn, "1");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        player.signals();
+        assert!((player.duration - 8.0).abs() < 0.1, "{}", player.duration);
+    }
+
+    #[tokio::test]
+    async fn a_song_paused_before_it_arrives_stays_silent() {
+        let mut player = player(1);
+        let track = player.queue.current().unwrap().clone();
+        player.start(None);
+        let stream = player.claim(&track).unwrap();
+        let load = player.stream().unwrap();
+        player.toggle();
+        stream.finish_with(demo::tone(3, 2.0));
+        player.loaded(load.run().await.unwrap());
+        assert_eq!(player.phase, Phase::Paused);
+        assert!(!player.engine.is_playing());
+    }
+
+    #[test]
+    fn skipped_downloads_stop_and_their_end_changes_nothing() {
+        let mut player = player(3);
+        let tracks: Vec<Track> = player.queue.ahead(2);
+        let old = player.claim(&tracks[0]).unwrap();
+        player.stop_downloads(None);
+        let new = player.claim(&tracks[0]).unwrap();
+        old.fail();
+        assert!(!player.lost(&tracks[0].urn), "the new download goes on");
+        new.fail();
+        assert!(player.lost(&tracks[0].urn));
     }
 
     #[tokio::test]

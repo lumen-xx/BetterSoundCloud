@@ -10,7 +10,7 @@ A minimal desktop player for SoundCloud, written entirely in Rust with [iced](ht
 
 ## What it does
 
-- **Plays without stuttering.** Each song is loaded into memory before it starts, and the next one is fetched while the current one plays. Songs join without a gap, or with a crossfade. If your headphones disconnect, playback picks up where it was.
+- **Plays without stuttering.** A song starts within moments, while the rest of it is still loading into memory, and the next ones are fetched while it plays. Songs join without a gap, or with a crossfade. If your headphones disconnect, playback picks up where it was.
 - **Library.** Liked songs, playlists, downloads and recently played, behind a glass sidebar you can collapse.
 - **Discover.** New music from people you follow, songs like the ones you liked, and genres.
 - **Search** for songs, or paste a soundcloud.com link.
@@ -24,7 +24,7 @@ A minimal desktop player for SoundCloud, written entirely in Rust with [iced](ht
 - **A page for every song**: its numbers, the artist's text, similar songs and the comments. Click a cover to play, or the title to open the page.
 - **Shuffle** any section on Discover.
 - **Search** for songs, playlists and albums.
-- **Sync you can check**: Settings shows whether your likes and playlist changes have reached SoundCloud.
+- **Sync you can check**: Settings shows whether your likes and playlist changes have reached SoundCloud, and tries again when you ask.
 - Right-click any song, or use its three dots, to play it next, like it or add it to a playlist.
 - On macOS, closing the window keeps the music playing. Click the Dock icon to get it back, or press ⌘Q to quit.
 - Playlist editing, queue, shuffle, repeat, equalizer presets, media keys, and updates from GitHub.

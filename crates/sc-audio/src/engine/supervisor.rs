@@ -74,6 +74,11 @@ impl Engine {
             return;
         }
 
+        if self.tend_download() {
+            progress.last_at = Instant::now();
+            return;
+        }
+
         match self.inspect(progress) {
             Step::Idle => {}
             Step::Jump { target, lead_skip } => {

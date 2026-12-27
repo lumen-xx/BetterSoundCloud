@@ -7,7 +7,7 @@ use iced::{Task, window};
 use crate::app::{App, Find, List, Message, Page, Panel, Popup};
 use crate::store::{Accent, Backdrop, Palette, Scene};
 
-const SHOTS: [&str; 47] = [
+const SHOTS: [&str; 50] = [
     "discover",
     "likes",
     "menu",
@@ -19,6 +19,9 @@ const SHOTS: [&str; 47] = [
     "profile",
     "downloads",
     "settings",
+    "syncing",
+    "sync-late",
+    "synced",
     "queue-side",
     "queue-opening",
     "dragging",
@@ -92,6 +95,17 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
         "profile" => app.update(Message::Go(Page::Profile)),
         "downloads" => app.update(Message::Go(Page::Downloads)),
         "settings" => app.update(Message::Go(Page::Settings)),
+        // Without its task: these show moments that pass quickly.
+        "syncing" => {
+            drop(app.update(Message::SyncNow));
+            Task::none()
+        }
+        "sync-late" => app.update(Message::SyncTried(Ok(crate::api::model::Waiting {
+            pending_count: 4,
+            retry_in_sec: 74,
+            ..Default::default()
+        }))),
+        "synced" => app.update(Message::SyncTried(Ok(Default::default()))),
         "queue-side" => Task::batch([
             app.update(Message::Go(Page::Likes)),
             app.update(Message::ToggleQueue),

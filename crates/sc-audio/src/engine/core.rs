@@ -11,7 +11,8 @@ use tokio::sync::broadcast;
 use crate::analyser::{AnalyserBuffer, Spectrum};
 use crate::clock::AudioClock;
 use crate::crossfade::CrossfadeState;
-use crate::decode::{Bytes, SeekControl};
+use crate::decode::{AnalysisCache, Bytes, SeekControl, Stream};
+use crate::eq::Gain;
 use crate::event::Event;
 use crate::master::Master;
 use crate::output::Command;
@@ -30,6 +31,20 @@ pub struct LivePlayer {
     pub player: Player,
     pub seek: SeekControl,
     pub id: u64,
+    pub gain: Gain,
+    /// Reads a download, so it can't move to another point by itself.
+    pub growing: bool,
+}
+
+/// The download behind the current player, until all of it is here.
+pub struct Growing {
+    pub stream: Stream,
+    pub generation: u64,
+    pub cache: Option<AnalysisCache>,
+    /// Waiting for more to arrive; whether to play after that.
+    pub waiting: Option<bool>,
+    /// Where to go once everything is here.
+    pub seek: Option<f64>,
 }
 
 impl Deref for LivePlayer {
@@ -61,6 +76,7 @@ pub struct Core {
     pub load_gen: AtomicU64,
     pub commands: Sender<Command>,
     pub source_bytes: Mutex<Option<Bytes>>,
+    pub growing: Mutex<Option<Growing>>,
     pub duration: Mutex<Option<f64>>,
     pub follow_default_output: Arc<AtomicBool>,
     pub active_output: Arc<Mutex<Option<String>>>,
@@ -119,6 +135,7 @@ impl Core {
             load_gen: AtomicU64::new(0),
             commands: parts.commands,
             source_bytes: Mutex::new(None),
+            growing: Mutex::new(None),
             duration: Mutex::new(None),
             follow_default_output: parts.follow_default_output,
             active_output: parts.active_output,

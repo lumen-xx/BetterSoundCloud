@@ -1,17 +1,16 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use rodio::Player;
 use tokio::task;
 
 use super::Engine;
 use super::clock::now_ms;
-use super::core::LivePlayer;
+use super::core::{Growing, LivePlayer};
 use crate::clock::OutputFormat;
 use crate::crossfade::{self, Crossfade};
 use crate::decode::{
-    AnalysisCache, BuiltPlayer, Bytes, Input, SeekControl, SourceTracker, StartAt, create_player,
-    resolve_gain_checked,
+    AnalysisCache, BuiltPlayer, Bytes, Input, Material, SourceTracker, StartAt, beginning_gain,
+    create_player, resolve_gain_checked,
 };
 use crate::error::Error;
 use crate::event::Event;
@@ -26,6 +25,8 @@ pub struct LoadOptions {
     pub start_paused: bool,
     pub cache_key: Option<String>,
     pub crossfade: Option<Crossfade>,
+    /// The length to show until a download is complete.
+    pub expected_duration: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,17 +36,25 @@ pub struct Loaded {
 
 struct Built {
     id: u64,
-    player: Player,
-    seek: SeekControl,
+    player: BuiltPlayer,
     duration: Option<f64>,
-    gain: f32,
 }
 
 impl Engine {
     pub async fn load(&self, input: Input, options: LoadOptions) -> Result<Loaded, Error> {
         let core = &self.core;
         let generation = core.load_gen.fetch_add(1, Ordering::Relaxed) + 1;
-        let bytes = input.read().await?;
+        let material = match input {
+            Input::Stream(stream) => {
+                stream.playable().await;
+                match stream.whole() {
+                    Some(bytes) => Material::Whole(bytes),
+                    None if stream.has_failed() => return Err(Error::Interrupted),
+                    None => Material::Growing(stream),
+                }
+            }
+            input => Material::Whole(input.read().await?),
+        };
         self.ensure_current(generation)?;
 
         let crossfade = options.crossfade.filter(|_| core.is_audible());
@@ -53,7 +62,7 @@ impl Engine {
             self.stop_current_player();
         }
 
-        let cache = self.analysis_cache(options.cache_key);
+        let cache = self.analysis_cache(options.cache_key.clone());
         let (sound, volume) = match crossfade {
             Some(_) => (Sound::new(), 0.0),
             None => (
@@ -62,10 +71,21 @@ impl Engine {
             ),
         };
         let built = self
-            .build(generation, &bytes, volume, cache.as_ref(), sound.clone())
-            .await?;
+            .build(generation, &material, volume, cache.as_ref(), sound.clone())
+            .await;
+        let mut built = match (built, material.clone()) {
+            // Some files can only be read when they are complete.
+            (Err(Error::Decode(error)), Material::Growing(stream)) => {
+                tracing::debug!("not playable before it is complete: {error}");
+                let bytes = stream.over().await.ok_or(Error::Interrupted)?;
+                self.ensure_current(generation)?;
+                return Box::pin(self.load(Input::Bytes(bytes), options)).await;
+            }
+            (built, _) => built?,
+        };
+        built.duration = built.duration.or(options.expected_duration);
         if let Err(error) = self.ensure_current(generation) {
-            built.player.stop();
+            built.player.player.stop();
             return Err(error);
         }
 
@@ -75,7 +95,14 @@ impl Engine {
             *current = sound;
         }
         let duration = built.duration;
-        let previous = self.commit(bytes, built, cache, volume, options.start_paused);
+        let previous = self.commit(
+            material,
+            generation,
+            built,
+            cache,
+            volume,
+            options.start_paused,
+        );
         match (previous, crossfade) {
             (Some(previous), Some(crossfade)) => {
                 previous.seek.cancel();
@@ -110,14 +137,14 @@ impl Engine {
     async fn build(
         &self,
         generation: u64,
-        bytes: &Bytes,
+        material: &Material,
         volume: f32,
         cache: Option<&AnalysisCache>,
         sound: Sound,
     ) -> Result<Built, Error> {
         let core = &self.core;
         let weak = Arc::downgrade(core);
-        let bytes = bytes.clone();
+        let material = material.clone();
         let cache = cache.cloned();
         let mixer = core.mixer.lock().unwrap().clone();
         let format = OutputFormat::unpack(core.output_format.load(Ordering::Acquire));
@@ -135,15 +162,18 @@ impl Engine {
                 weak.upgrade()
                     .is_some_and(|core| core.load_gen.load(Ordering::Relaxed) == generation)
             };
-            let gain = match normalize {
-                true => resolve_gain_checked(&bytes, cache.as_ref(), still_current)?,
-                false => 1.0,
+            let gain = match &material {
+                _ if !normalize => 1.0,
+                Material::Whole(bytes) => {
+                    resolve_gain_checked(bytes, cache.as_ref(), still_current)?
+                }
+                Material::Growing(stream) => beginning_gain(stream, cache.as_ref()),
             };
             if !still_current() {
                 return Err(Error::Superseded);
             }
-            let built = create_player(
-                &bytes,
+            let player = create_player(
+                &material,
                 &mixer,
                 format,
                 speed_bits,
@@ -158,10 +188,8 @@ impl Engine {
             )?;
             Ok(Built {
                 id,
-                player: built.player,
-                seek: built.seek,
-                duration: built.duration,
-                gain,
+                duration: player.duration,
+                player,
             })
         })
         .await
@@ -170,7 +198,8 @@ impl Engine {
 
     fn commit(
         &self,
-        bytes: Bytes,
+        material: Material,
+        generation: u64,
         built: Built,
         cache: Option<AnalysisCache>,
         volume: f32,
@@ -178,24 +207,43 @@ impl Engine {
     ) -> Option<LivePlayer> {
         let core = &self.core;
         let mut slot = core.player.lock().unwrap();
-        built.player.set_volume(volume);
+        let next = built.player;
+        next.player.set_volume(volume);
         let id = built.id;
+        let gain = next.gain.get();
         core.audio_clock.reset(id, 0.0, start_paused);
         if !start_paused {
-            built.player.play();
+            next.player.play();
         }
         let previous = slot.replace(LivePlayer {
-            player: built.player,
-            seek: built.seek,
+            player: next.player,
+            seek: next.seek,
             id,
+            gain: next.gain,
+            growing: matches!(material, Material::Growing(_)),
         });
-        *core.source_bytes.lock().unwrap() = Some(bytes);
-        *core.normalization_gain.lock().unwrap() = built.gain;
+        let (bytes, growing) = match material {
+            Material::Whole(bytes) => (Some(bytes), None),
+            Material::Growing(stream) => (
+                None,
+                Some(Growing {
+                    stream,
+                    generation,
+                    cache: cache.clone(),
+                    waiting: None,
+                    seek: None,
+                }),
+            ),
+        };
+        *core.source_bytes.lock().unwrap() = bytes;
+        *core.normalization_gain.lock().unwrap() = gain;
         *core.duration.lock().unwrap() = built.duration;
         core.silence.lock().unwrap().start_track(cache);
         core.has_track.store(true, Ordering::Relaxed);
         core.ended_notified.store(false, Ordering::Relaxed);
         core.device_error.store(false, Ordering::Relaxed);
+        drop(slot);
+        *core.growing.lock().unwrap() = growing;
         previous
     }
 
@@ -214,6 +262,7 @@ impl Engine {
     pub(super) fn stop_current_player(&self) {
         self.suppress_ended();
         crossfade::finish(&self.core);
+        *self.core.growing.lock().unwrap() = None;
         if let Some(old) = self.core.player.lock().unwrap().take() {
             old.seek.cancel();
             old.player.stop();
@@ -242,7 +291,7 @@ impl Engine {
             start_secs: 0.0,
         };
         let built = create_player(
-            bytes,
+            &Material::Whole(bytes.clone()),
             &mixer,
             format,
             speed_bits,
@@ -285,6 +334,8 @@ impl Engine {
             player: next.player,
             seek: next.seek,
             id: next_id,
+            gain: next.gain,
+            growing: false,
         });
         true
     }

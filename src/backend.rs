@@ -4,7 +4,7 @@ use crate::api::model::{Comment, Details, Page, Playlist, Track, User, Waiting};
 use crate::api::relay::Relay;
 use crate::api::{Audio, Client, Error};
 use crate::demo;
-use crate::player::Progress;
+use sc_audio::Stream;
 
 #[derive(Debug, Clone)]
 pub enum Backend {
@@ -167,15 +167,33 @@ impl Backend {
     }
 
     /// Changes that haven't reached SoundCloud yet. Without a server in between, there are none.
-    pub async fn sync(self, again: bool) -> Result<Waiting, Error> {
-        let Self::Relay(relay) = self else {
-            return Ok(Waiting::default());
-        };
-        if again {
-            relay.sync_again().await?;
-            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    pub async fn sync(self) -> Result<Waiting, Error> {
+        match self {
+            Self::Relay(relay) => relay.sync().await,
+            _ => Ok(Waiting::default()),
         }
-        relay.sync().await
+    }
+
+    /// Asks for the waiting changes to be sent now, and watches for a while whether they are.
+    pub async fn sync_now(self) -> Result<Waiting, Error> {
+        let pause = |seconds| tokio::time::sleep(std::time::Duration::from_secs(seconds));
+        let mut sync = self.clone().sync().await?;
+        if sync.waiting() == 0 {
+            // Long enough to be seen.
+            pause(1).await;
+            return Ok(sync);
+        }
+        if let Self::Relay(relay) = &self {
+            relay.sync_again().await?;
+        }
+        for _ in 0..3 {
+            pause(2).await;
+            sync = self.clone().sync().await?;
+            if sync.waiting() == 0 {
+                break;
+            }
+        }
+        Ok(sync)
     }
 
     pub async fn set_liked(self, urn: String, liked: bool) -> Result<(), Error> {
@@ -229,23 +247,32 @@ impl Backend {
         }
     }
 
-    pub async fn audio(self, track: Track, progress: Progress) -> Result<Audio, Error> {
+    /// Downloads a song into `stream`, until nobody wants it any more.
+    pub async fn audio(self, track: Track, stream: Stream) -> Result<Audio, Error> {
+        let result = tokio::select! {
+            result = self.download(track, &stream) => result,
+            () = stream.cancelled() => Err(Error::Other("The song was skipped".into())),
+        };
+        if result.is_err() {
+            stream.fail();
+        }
+        result
+    }
+
+    async fn download(self, track: Track, stream: &Stream) -> Result<Audio, Error> {
         if let Some(path) = track.local {
             let bytes = tokio::fs::read(path).await;
             return bytes
-                .map(Into::into)
+                .map(|bytes| stream.finish_with(bytes.into()))
                 .map_err(|_| Error::Other("This file can't be read any more".into()));
         }
         match self {
             Self::Demo => tokio::task::spawn_blocking(move || demo::audio(&track))
                 .await
+                .map(|audio| stream.finish_with(audio))
                 .map_err(|_| Error::BadStream),
-            Self::Relay(relay) => relay.audio(&track.urn, |value| progress.set(value)).await,
-            live => {
-                live.client()?
-                    .audio(&track.urn, |value| progress.set(value))
-                    .await
-            }
+            Self::Relay(relay) => relay.audio(&track.urn, stream).await,
+            live => live.client()?.audio(&track.urn, stream).await,
         }
     }
 }

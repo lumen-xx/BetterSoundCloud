@@ -9,7 +9,7 @@ use iced::animation::{Animation, Easing};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::operation::AbsoluteOffset;
 use iced::widget::{Id, operation};
-use iced::{Size, Subscription, Task, event, window};
+use iced::{Size, Subscription, Task, event, mouse, window};
 
 use crate::api::auth::Credentials;
 use crate::api::model::{Comment, Details, Waiting};
@@ -172,6 +172,18 @@ pub enum Popup {
 }
 
 #[allow(clippy::large_enum_variant, reason = "messages are short-lived")]
+/// What came of a click on "Sync now".
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Syncing {
+    #[default]
+    Idle,
+    Busy(Instant),
+    Done,
+    /// The server still holds changes back.
+    Late,
+    Failed(String),
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Tick,
@@ -215,7 +227,9 @@ pub enum Message {
     LikesAgain,
     LikesSeen(Result<Batch<Track>, Error>),
     /// Sends the waiting changes again if asked to, and hears how many there are.
-    SyncCheck(bool),
+    SyncCheck,
+    SyncNow,
+    SyncTried(Result<Waiting, Error>),
     Synced(Result<Waiting, Error>),
     Find(Find),
     Found(u64, Result<Vec<Playlist>, Error>),
@@ -378,6 +392,7 @@ pub struct App {
     /// What hasn't reached SoundCloud yet, and when to ask again.
     pub sync: Option<Waiting>,
     sync_due: Option<Instant>,
+    pub syncing: Syncing,
     /// How often the likes are looked at again after loading them.
     looks: u8,
     pub find: Find,
@@ -520,6 +535,7 @@ impl App {
             kept: KeptPlace::default(),
             sync: None,
             sync_due: None,
+            syncing: Syncing::default(),
             looks: 0,
             find: Find::default(),
             found: Remote::Idle,
@@ -619,19 +635,7 @@ impl App {
         let mut all = vec![
             iced::time::every(TICK).map(|_| Message::Tick),
             window::open_events().map(Message::Opened),
-            event::listen_with(|event, status, _| match event {
-                iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-                    let global = modifiers.command() || key == Key::Named(Named::Escape);
-                    (status == event::Status::Ignored || global)
-                        .then_some(Message::Key(key, modifiers))
-                }
-                iced::Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
-                iced::Event::Window(window::Event::Focused) => Some(Message::Focused),
-                iced::Event::Window(window::Event::FileDropped(path)) => {
-                    Some(Message::ImportFiles(vec![path]))
-                }
-                _ => None,
-            }),
+            event::listen_with(|event, status, _| heard(event, status)),
         ];
         if cfg!(target_os = "macos") {
             all.push(window::close_requests().map(|_| Message::HideApp));
@@ -651,6 +655,7 @@ impl App {
             || self.dragged.is_some()
             || self.glide.is_some()
             || self.toast.is_some()
+            || matches!(self.syncing, Syncing::Busy(_))
         {
             all.push(window::frames().map(Message::Frame));
         }
@@ -1107,17 +1112,25 @@ impl App {
         ];
         tasks.push(match self.player.start(fade) {
             Some(load) => run(load),
-            None => self.fetch(track),
+            None => {
+                let open = match &self.page {
+                    Page::Song(urn) => Some(urn.as_str()),
+                    _ => None,
+                };
+                self.player.stop_downloads(open);
+                let fetch = self.fetch(track);
+                Task::batch([fetch, self.player.stream().map_or(Task::none(), run)])
+            }
         });
         Task::batch(tasks)
     }
 
     fn fetch(&mut self, track: Track) -> Task<Message> {
-        let Some(progress) = self.player.claim(&track) else {
+        let Some(stream) = self.player.claim(&track) else {
             return Task::none();
         };
         let urn = track.urn.clone();
-        Task::perform(self.backend.clone().audio(track, progress), move |result| {
+        Task::perform(self.backend.clone().audio(track, stream), move |result| {
             Message::Fetched(urn.clone(), result)
         })
     }
@@ -1256,7 +1269,7 @@ impl App {
             });
         }
         if self.sync_due.is_some_and(|due| due <= self.now) {
-            tasks.push(self.update(Message::SyncCheck(false)));
+            tasks.push(self.update(Message::SyncCheck));
         }
         if let Some(fade) = self.player.due(self.settings.crossfade) {
             tasks.push(self.advance(false, Some(fade)));
@@ -1265,6 +1278,12 @@ impl App {
             media.sync(&self.player);
         }
         Task::batch(tasks)
+    }
+
+    fn keep_sync(&mut self, sync: Waiting) {
+        let again = Instant::now() + Duration::from_secs(30);
+        self.sync_due = (sync.waiting() > 0).then_some(again);
+        self.sync = Some(sync);
     }
 
     fn frame(&mut self, now: Instant) -> Task<Message> {
@@ -1460,6 +1479,7 @@ impl App {
         self.liked.clear();
         self.sync = None;
         self.sync_due = None;
+        self.syncing = Syncing::Idle;
         self.found = Remote::Idle;
         self.known.clear();
         self.songs.clear();
@@ -1863,9 +1883,9 @@ impl App {
                 }
                 return self.look_again(page.refreshing);
             }
-            Message::SyncCheck(again) => {
+            Message::SyncCheck => {
                 self.sync_due = None;
-                return Task::perform(self.backend.clone().sync(again), Message::Synced);
+                return Task::perform(self.backend.clone().sync(), Message::Synced);
             }
             Message::Synced(Ok(sync)) => {
                 tracing::info!("changes on their way to SoundCloud: {sync:?}");
@@ -1873,14 +1893,38 @@ impl App {
                 if trouble(&sync) && !self.sync.as_ref().is_some_and(trouble) {
                     self.say("Some changes haven't reached SoundCloud. Settings shows more");
                 }
-                self.sync_due =
-                    (sync.waiting() > 0).then(|| Instant::now() + Duration::from_secs(30));
-                self.sync = Some(sync);
+                // What a click has shown holds until something changes.
+                match self.syncing {
+                    Syncing::Done if sync.waiting() > 0 => self.syncing = Syncing::Idle,
+                    Syncing::Late if sync.waiting() == 0 => self.syncing = Syncing::Done,
+                    _ => {}
+                }
+                self.keep_sync(sync);
             }
             Message::Synced(Err(error)) => {
                 tracing::warn!("sync: {error}");
                 self.sync_due = Some(Instant::now() + Duration::from_secs(60));
             }
+            Message::SyncNow => {
+                if !matches!(self.syncing, Syncing::Busy(_)) {
+                    self.syncing = Syncing::Busy(Instant::now());
+                    self.sync_due = None;
+                    return Task::perform(self.backend.clone().sync_now(), Message::SyncTried);
+                }
+            }
+            Message::SyncTried(result) => match result {
+                Ok(sync) => {
+                    self.syncing = match sync.waiting() {
+                        0 => Syncing::Done,
+                        _ => Syncing::Late,
+                    };
+                    self.keep_sync(sync);
+                }
+                Err(error) => {
+                    self.syncing = Syncing::Failed(error.to_string());
+                    self.sync_due = Some(Instant::now() + Duration::from_secs(60));
+                }
+            },
             Message::Reload => {
                 if self.user().is_none() {
                     return self.scan();
@@ -2272,29 +2316,32 @@ impl App {
                 self.player.queue.repeat = self.player.queue.repeat.cycle();
                 return self.prepare_next();
             }
-            Message::Fetched(urn, result) => {
-                let waiting = self.player.phase == Phase::Loading && self.player.is_current(&urn);
-                match result {
-                    Ok(audio) => {
-                        let peaks = self.measure(&urn, &audio);
-                        self.player.fetched(&urn, Some(audio));
-                        if let Some(load) = self.player.load(None).filter(|_| waiting) {
-                            return Task::batch([run(load), peaks]);
-                        }
-                        if matches!(self.player.phase, Phase::Playing | Phase::Paused) {
-                            return Task::batch([peaks, self.look_ahead()]);
-                        }
-                        return peaks;
-                    }
-                    Err(error) => {
-                        self.player.fetched(&urn, None);
-                        if error == Error::SignedOut {
-                            self.player.stop();
-                            self.failed(&error);
-                        } else if waiting {
-                            return self.playback_failed(error.to_string());
-                        }
-                    }
+            Message::Fetched(urn, Ok(audio)) => {
+                let waiting = self.player.phase == Phase::Loading
+                    && self.player.is_current(&urn)
+                    && !self.player.is_opening();
+                let peaks = self.measure(&urn, &audio);
+                self.player.fetched(&urn, audio);
+                if let Some(load) = self.player.load(None).filter(|_| waiting) {
+                    return Task::batch([run(load), peaks]);
+                }
+                if matches!(self.player.phase, Phase::Playing | Phase::Paused) {
+                    return Task::batch([peaks, self.look_ahead()]);
+                }
+                return peaks;
+            }
+            Message::Fetched(urn, Err(error)) => {
+                if !self.player.lost(&urn) {
+                    return Task::none();
+                }
+                let current = self.player.is_current(&urn);
+                if error == Error::SignedOut {
+                    self.player.stop();
+                    self.failed(&error);
+                } else if current && self.player.phase == Phase::Loading {
+                    return self.playback_failed(error.to_string());
+                } else if current && self.player.phase == Phase::Playing {
+                    self.say("The connection broke, so this song ends early");
                 }
             }
             Message::Loaded(generation, result) => {
@@ -2310,6 +2357,9 @@ impl App {
                     }
                     Err(error) => {
                         tracing::warn!("decode: {error}");
+                        if self.player.not_opened() {
+                            return Task::none();
+                        }
                         return self.playback_failed("this audio can't be played".into());
                     }
                 }
@@ -2672,6 +2722,26 @@ impl App {
     fn apply(&self) {
         self.player.apply(&self.settings);
         self.save();
+    }
+}
+
+/// Keys, mouse buttons and window events that work everywhere.
+pub fn heard(event: iced::Event, status: event::Status) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            let global = modifiers.command() || key == Key::Named(Named::Escape);
+            (status == event::Status::Ignored || global).then_some(Message::Key(key, modifiers))
+        }
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Back)) => Some(Message::Back),
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Forward)) => {
+            Some(Message::Forward)
+        }
+        iced::Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
+        iced::Event::Window(window::Event::Focused) => Some(Message::Focused),
+        iced::Event::Window(window::Event::FileDropped(path)) => {
+            Some(Message::ImportFiles(vec![path]))
+        }
+        _ => None,
     }
 }
 

@@ -6,14 +6,14 @@ use rodio::mixer::Mixer;
 use rodio::source::UniformSourceIterator;
 use rodio::{Player, Source};
 
+use super::Material;
 use super::resample::{ResampleSource, SourceTracker};
 use super::seek::{SeekControl, SeekSource};
-use super::{Bytes, open_source, scanned_duration};
 use crate::analyser::{AnalyserBuffer, AnalyserSource};
 use crate::clock::OutputFormat;
 use crate::declick::DeclickSource;
 use crate::effects::EffectsSource;
-use crate::eq::{EqSource, GainSource};
+use crate::eq::{EqSource, Gain, GainSource};
 use crate::error::Error;
 use crate::pitch::PitchSource;
 use crate::sound::Sound;
@@ -31,25 +31,22 @@ pub struct BuiltPlayer {
     pub seek: SeekControl,
     pub duration: Option<f64>,
     pub seeked: bool,
+    pub gain: Gain,
 }
 
 fn build_chain(
-    bytes: &Bytes,
-    normalization_gain: f32,
+    material: &Material,
+    gain: &Gain,
     sound: &Sound,
     with_duration: bool,
 ) -> Result<(impl Source<Item = f32> + Send + 'static, Option<f64>), Error> {
-    let source = open_source(bytes)?;
-    let duration = if with_duration {
-        source
-            .total_duration()
-            .or_else(|| scanned_duration(bytes))
-            .map(|d| d.as_secs_f64())
-    } else {
-        None
+    let source = material.open()?;
+    let duration = match with_duration {
+        true => material.duration(&*source),
+        false => None,
     };
     let chain = DeclickSource::new(PitchSource::new(
-        GainSource::new(source, normalization_gain),
+        GainSource::new(source, gain.clone()),
         sound.pitch.clone(),
     ));
     Ok((chain, duration))
@@ -57,7 +54,7 @@ fn build_chain(
 
 #[allow(clippy::too_many_arguments)]
 pub fn create_player(
-    bytes: &Bytes,
+    material: &Material,
     mixer: &Mixer,
     format: OutputFormat,
     speed_bits: Arc<AtomicU64>,
@@ -70,7 +67,8 @@ pub fn create_player(
     with_duration: bool,
     mut tracker: Option<SourceTracker>,
 ) -> Result<BuiltPlayer, Error> {
-    let (mut chain, duration) = build_chain(bytes, normalization_gain, &sound, with_duration)?;
+    let gain = Gain::new(normalization_gain);
+    let (mut chain, duration) = build_chain(material, &gain, &sound, with_duration)?;
     let seeked = match start_at {
         StartAt::Zero => false,
         StartAt::Required(pos) if pos.is_zero() => false,
@@ -93,7 +91,7 @@ pub fn create_player(
                 true
             }
             Err(_) => {
-                chain = build_chain(bytes, normalization_gain, &sound, false)?.0;
+                chain = build_chain(material, &gain, &sound, false)?.0;
                 false
             }
         },
@@ -121,5 +119,6 @@ pub fn create_player(
         seek,
         duration,
         seeked,
+        gain,
     })
 }

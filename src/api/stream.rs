@@ -1,13 +1,13 @@
-//! Fetches a whole track into memory before it plays.
+//! Fetches a track into memory. It can be listened to while the rest is still coming.
 //!
-//! Playback never waits on the network once it has started: that is what keeps it from
-//! stuttering. Nothing is written to disk, as SoundCloud's API terms require.
+//! Nothing is written to disk, as SoundCloud's API terms require.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
 use reqwest::header::AUTHORIZATION;
+use sc_audio::Stream;
 use url::Url;
 
 use super::{Client, Error, model::Streams};
@@ -48,23 +48,22 @@ fn parse_manifest(text: &str, base: &Url) -> Result<Manifest, Error> {
 }
 
 impl Client {
-    /// Downloads a track, reporting progress from 0 to 1.
-    pub async fn audio(
-        &self,
-        urn: &str,
-        progress: impl Fn(f32) + Send + Sync,
-    ) -> Result<Audio, Error> {
+    /// Downloads a track into `stream`.
+    pub async fn audio(&self, urn: &str, stream: &Stream) -> Result<Audio, Error> {
         let streams: Streams = self.get(&format!("/tracks/{urn}/streams"), &[]).await?;
         let mut last = Error::BadStream;
         for url in [streams.hls_aac_160_url, streams.hls_mp3_128_url]
             .into_iter()
             .flatten()
         {
-            match self.hls(&url, &progress).await {
-                Ok(audio) => return Ok(audio),
+            match self.hls(&url, stream).await {
+                Ok(()) => return Ok(stream.finish()),
                 Err(error) => {
                     tracing::warn!("stream format failed: {error}");
                     last = error;
+                    if !stream.restart() {
+                        return Err(last);
+                    }
                 }
             }
         }
@@ -73,41 +72,44 @@ impl Client {
                 let audio = self
                     .chunk(Url::parse(&url).map_err(|_| Error::BadStream)?)
                     .await?;
-                progress(1.0);
-                Ok(audio.into())
+                Ok(stream.finish_with(audio.into()))
             }
             None => Err(last),
         }
     }
 
-    async fn hls(&self, url: &str, progress: &(impl Fn(f32) + Sync)) -> Result<Audio, Error> {
+    async fn hls(&self, url: &str, stream: &Stream) -> Result<(), Error> {
         let response = self
             .media(Url::parse(url).map_err(|_| Error::BadStream)?)
             .await?;
         // The API redirects to a CDN; segments are relative to where we ended up.
         let base = response.url().clone();
         let manifest = parse_manifest(&response.text().await?, &base)?;
-        let mut audio = match manifest.init {
+        let init = match manifest.init {
             Some(init) => self.chunk(init).await?,
             None => Vec::new(),
         };
-        if audio.windows(4).any(|kind| kind == b"enca") {
+        if init.windows(4).any(|kind| kind == b"enca") {
             return Err(Error::Protected);
         }
+        stream.push(&init);
+        let mut size = init.len();
         let total = manifest.segments.len();
         let mut chunks = futures::stream::iter(manifest.segments)
             .map(|segment| self.chunk(segment))
             .buffered(PARALLEL_SEGMENTS);
         let mut done = 0;
         while let Some(chunk) = chunks.next().await {
-            audio.extend_from_slice(&chunk?);
-            if audio.len() > MAX_BYTES {
+            let chunk = chunk?;
+            size += chunk.len();
+            if size > MAX_BYTES {
                 return Err(Error::TooLong);
             }
+            stream.push(&chunk);
             done += 1;
-            progress(done as f32 / total as f32);
+            stream.set_progress(done as f32 / total as f32);
         }
-        Ok(audio.into())
+        Ok(())
     }
 
     /// One piece of audio, retried with growing pauses so a network blip does not lose the track.

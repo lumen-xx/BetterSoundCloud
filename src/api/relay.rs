@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use reqwest::header::{LOCATION, RANGE};
-use reqwest::{Method, StatusCode, redirect};
+use reqwest::{Method, Response, StatusCode, redirect};
+use sc_audio::Stream;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -26,12 +27,24 @@ const PAGE: usize = 100;
 const SIGN_IN_FOR: Duration = Duration::from_secs(15 * 60);
 const MAX_BYTES: usize = 450 * 1024 * 1024;
 const ATTEMPTS: u32 = 5;
+/// The store answers at once or not at all.
+const READY_WITHIN: Duration = Duration::from_secs(3);
 
 type SaveSession = Arc<dyn Fn(Option<&str>) + Send + Sync>;
+
+/// Where a song comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// The server's store of songs it has had before.
+    Ready,
+    /// Made for this request.
+    Made,
+}
 
 struct Inner {
     http: reqwest::Client,
     api: String,
+    store: String,
     session: Mutex<Option<String>>,
     save: SaveSession,
     /// How long to wait between questions to the server.
@@ -142,6 +155,10 @@ impl Relay {
             inner: Arc::new(Inner {
                 http,
                 api: api.into(),
+                store: match api {
+                    API => format!("https://storage.{ZONE}"),
+                    other => format!("{other}/store"),
+                },
                 session: Mutex::new(session),
                 save: Arc::new(save),
                 pause,
@@ -251,7 +268,7 @@ impl Relay {
         path: &str,
         query: &[(&str, &str)],
         body: Option<&Value>,
-    ) -> Result<reqwest::Response, Error> {
+    ) -> Result<Response, Error> {
         let session = self.inner.session.lock().await.clone();
         let mut request = self
             .inner
@@ -272,7 +289,7 @@ impl Relay {
         path: &str,
         query: &[(&str, &str)],
         body: Option<&Value>,
-    ) -> Result<reqwest::Response, Error> {
+    ) -> Result<Response, Error> {
         let mut renewed = false;
         let mut attempt = 0;
         loop {
@@ -560,43 +577,54 @@ impl Relay {
 
     // Playing
 
-    /// Downloads a track, reporting progress from 0 to 1. Nothing is written to disk.
-    pub async fn audio(
-        &self,
-        urn: &str,
-        progress: impl Fn(f32) + Send + Sync,
-    ) -> Result<Audio, Error> {
-        let path = format!("/tracks/{}/stream", segment(urn));
-        let mut audio: Vec<u8> = Vec::new();
-        let mut total = None;
+    /// Downloads a song into `stream`, where it can be listened to meanwhile.
+    pub async fn audio(&self, urn: &str, stream: &Stream) -> Result<Audio, Error> {
+        // Most songs are kept ready. For the others the server first gets them from SoundCloud,
+        // which takes it several seconds.
+        let mut result = Err(Error::BadStream);
+        for source in [Source::Ready, Source::Made] {
+            result = self.download(urn, source, stream).await;
+            match &result {
+                Ok(()) => return Ok(stream.finish()),
+                Err(error) => tracing::debug!("{source:?}: {error}"),
+            }
+            if !stream.restart() {
+                break;
+            }
+        }
+        result.map(|()| stream.finish())
+    }
+
+    async fn download(&self, urn: &str, source: Source, stream: &Stream) -> Result<(), Error> {
         for attempt in 1.. {
-            let result = self.receive(&path, &mut audio, &mut total, &progress).await;
-            match result {
+            match self.receive(urn, source, stream).await {
                 Ok(()) => break,
+                // Without a beginning, the other source is the better idea.
+                Err(error) if source == Source::Ready && stream.is_empty() => return Err(error),
                 Err(Error::Network(_)) if attempt < ATTEMPTS => {
-                    tracing::debug!("stream broke after {} bytes, going on", audio.len());
+                    tracing::debug!("stream broke after {} bytes, going on", stream.len());
                     tokio::time::sleep(Duration::from_millis(250 << attempt)).await;
                 }
                 Err(error) => return Err(error),
             }
         }
-        if audio.is_empty() || audio.starts_with(b"#EXTM3U") {
-            return Err(Error::BadStream);
+        match stream.is_empty() || stream.begins_with(b"#EXTM3U") {
+            true => Err(Error::BadStream),
+            false => Ok(()),
         }
-        progress(1.0);
-        Ok(audio.into())
     }
 
-    /// Appends the rest of a stream to `audio`, wherever an earlier attempt broke off.
-    async fn receive(
-        &self,
-        path: &str,
-        audio: &mut Vec<u8>,
-        total: &mut Option<usize>,
-        progress: &(impl Fn(f32) + Sync),
-    ) -> Result<(), Error> {
+    async fn open(&self, urn: &str, source: Source, from: usize) -> Result<Response, Error> {
+        if source == Source::Ready {
+            let file = format!("{}/{}.m4a", self.inner.store, urn.replace(':', "_"));
+            let url = Url::parse(&file).map_err(|_| Error::BadStream)?;
+            return tokio::time::timeout(READY_WITHIN, self.follow(url, from))
+                .await
+                .map_err(|_| Error::Network("no answer".into()))?;
+        }
+        let path = format!("/tracks/{}/stream", segment(urn));
         let mut response = self
-            .send(Method::GET, path, &[("quality", "sq")], None)
+            .send(Method::GET, &path, &[("quality", "sq")], None)
             .await?;
         for _ in 0..4 {
             if !response.status().is_redirection() {
@@ -608,37 +636,55 @@ impl Relay {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| response.url().join(value).ok())
                 .ok_or(Error::BadStream)?;
-            response = self.follow(next, audio.len()).await?;
+            response = self.follow(next, from).await?;
         }
-        match response.status() {
-            StatusCode::PARTIAL_CONTENT => {}
-            status if status.is_success() => audio.clear(),
-            StatusCode::RANGE_NOT_SATISFIABLE if !audio.is_empty() => return Ok(()),
+        Ok(response)
+    }
+
+    /// Appends the rest of a song, wherever an earlier attempt broke off.
+    async fn receive(&self, urn: &str, source: Source, stream: &Stream) -> Result<(), Error> {
+        let here = stream.len();
+        let response = self.open(urn, source, here).await?;
+        // A server that starts over sends what is already here once more.
+        let mut known = match response.status() {
+            StatusCode::PARTIAL_CONTENT => 0,
+            status if status.is_success() => here,
+            StatusCode::RANGE_NOT_SATISFIABLE if here > 0 => return Ok(()),
             status if status.is_server_error() => {
                 return Err(Error::Network(format!("HTTP {status}")));
             }
             status => return Err(Error::Status(status.as_u16())),
+        };
+        let total = response
+            .content_length()
+            .map(|length| here - known + length as usize)
+            .filter(|total| *total > 0);
+        if total.is_some_and(|total| total > MAX_BYTES) {
+            return Err(Error::TooLong);
         }
-        if let Some(length) = response.content_length() {
-            *total = Some(audio.len() + length as usize);
-        }
+        stream.expect(total.unwrap_or_default());
+        let mut size = here;
         let mut body = response.bytes_stream();
         while let Some(chunk) = body.next().await {
-            audio.extend_from_slice(&chunk?);
-            if audio.len() > MAX_BYTES {
+            let chunk = chunk?;
+            let skip = known.min(chunk.len());
+            known -= skip;
+            size += chunk.len() - skip;
+            if size > MAX_BYTES {
                 return Err(Error::TooLong);
             }
-            if let Some(total) = total.filter(|total| *total > 0) {
-                progress(audio.len() as f32 / total as f32);
+            stream.push(&chunk[skip..]);
+            if let Some(total) = total {
+                stream.set_progress(size as f32 / total as f32);
             }
         }
         match total {
-            Some(total) if audio.len() < *total => Err(Error::Network("cut off".into())),
+            Some(total) if size < total => Err(Error::Network("cut off".into())),
             _ => Ok(()),
         }
     }
 
-    async fn follow(&self, url: Url, from: usize) -> Result<reqwest::Response, Error> {
+    async fn follow(&self, url: Url, from: usize) -> Result<Response, Error> {
         let ours = url.scheme() == "https"
             && url
                 .host_str()

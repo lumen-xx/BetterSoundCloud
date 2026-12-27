@@ -11,6 +11,7 @@ pub mod frost;
 pub mod moments;
 pub mod motion;
 pub mod rail;
+pub mod spinner;
 pub mod waveform;
 
 /// Moves `value` towards `target`, the same on slow and fast screens.

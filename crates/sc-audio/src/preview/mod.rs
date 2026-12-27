@@ -75,7 +75,7 @@ impl Preview {
         let unity = Arc::new(AtomicU64::new(1.0f64.to_bits()));
         let (player, started_ms) = task::spawn_blocking(move || {
             let built = create_player(
-                &bytes,
+                &crate::decode::Material::Whole(bytes.clone()),
                 &mixer,
                 format,
                 unity,

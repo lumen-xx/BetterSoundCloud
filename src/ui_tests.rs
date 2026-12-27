@@ -191,6 +191,7 @@ async fn failing_songs_are_skipped_but_not_forever() {
     for _ in 0..3 {
         assert_eq!(app.player.phase, Phase::Loading);
         let urn = app.player.queue.current().unwrap().urn.clone();
+        app.player.break_off(&urn);
         drop(app.update(Message::Fetched(urn, Err(Error::BadStream))));
     }
     assert_eq!(app.player.phase, Phase::Idle);
@@ -534,7 +535,10 @@ async fn changes_that_do_not_reach_soundcloud_are_told() {
     drop(app.update(Message::Go(Page::Settings)));
     app.now += std::time::Duration::from_secs(1);
     drop(app.update(Message::Synced(Ok(Waiting::default()))));
-    assert!(shows(&app, "Your likes and playlists are on your account"));
+    assert!(shows(
+        &app,
+        "Your likes and playlists are on your SoundCloud account"
+    ));
     assert!(app.toast.is_none());
     drop(app.update(Message::Synced(Ok(Waiting {
         needs_relogin: true,
@@ -543,6 +547,59 @@ async fn changes_that_do_not_reach_soundcloud_are_told() {
     }))));
     assert!(app.toast.is_some());
     assert!(shows(&app, "Sign in again"));
+}
+
+#[tokio::test]
+async fn syncing_shows_that_it_works_and_what_came_of_it() {
+    use crate::api::model::Waiting;
+    use crate::app::Syncing;
+    let held = Waiting {
+        pending_count: 4,
+        delayed_count: 4,
+        retry_in_sec: 74,
+        ..Waiting::default()
+    };
+    let mut app = demo_app();
+    drop(app.update(Message::Go(Page::Settings)));
+    app.now += std::time::Duration::from_secs(1);
+    drop(app.update(Message::Synced(Ok(held.clone()))));
+    let line = "4 likes or playlist changes not on your SoundCloud account yet, next try in 2 min";
+    assert!(shows(&app, line));
+    click(&mut app, "Sync now");
+    assert!(shows(&app, "Syncing with SoundCloud…"));
+    assert!(!shows(&app, "Sync now") && !shows(&app, line));
+    // A check in the background doesn't end it.
+    drop(app.update(Message::Synced(Ok(held.clone()))));
+    assert!(matches!(app.syncing, Syncing::Busy(_)));
+    drop(app.update(Message::SyncTried(Ok(held))));
+    assert!(shows(
+        &app,
+        "Not synced: the server still holds back 4 likes or playlist changes, next try in 2 min"
+    ));
+    click(&mut app, "Try again");
+    drop(app.update(Message::SyncTried(Err(Error::Status(500)))));
+    assert!(matches!(app.syncing, Syncing::Failed(_)) && shows(&app, "Try again"));
+    drop(app.update(Message::SyncTried(Ok(Waiting::default()))));
+    assert!(shows(
+        &app,
+        "Synced: everything is on your SoundCloud account"
+    ));
+}
+
+#[tokio::test]
+async fn the_mouse_buttons_page_back_and_forward() {
+    use iced::{Event, event::Status, mouse};
+    let mut app = demo_app();
+    drop(app.update(Message::Go(Page::Likes)));
+    let press = |app: &mut App, button| {
+        let event = Event::Mouse(mouse::Event::ButtonPressed(button));
+        let message = crate::app::heard(event, Status::Captured).unwrap();
+        drop(app.update(message));
+    };
+    press(&mut app, mouse::Button::Back);
+    assert_eq!(app.page, Page::Discover);
+    press(&mut app, mouse::Button::Forward);
+    assert_eq!(app.page, Page::Likes);
 }
 
 #[tokio::test]
