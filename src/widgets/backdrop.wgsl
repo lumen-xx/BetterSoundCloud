@@ -6,7 +6,6 @@ struct Uniforms {
     alpha: f32,
     style: f32,
     linear: f32,
-    // Only the top corners are round.
     top_only: f32,
     // Logical pixels per unit, so small previews show the whole picture.
     unit: f32,
@@ -138,10 +137,7 @@ fn dots(p: vec2<f32>) -> vec3<f32> {
 
 fn corners(at: vec2<f32>) -> f32 {
     let middle = u.size * 0.5;
-    var d = abs(at - middle) - middle + u.radius;
-    if (u.top_only > 0.5 && at.y > middle.y) {
-        d.y = -u.radius;
-    }
+    let d = abs(at - middle) - middle + u.radius;
     let outside = length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0) - u.radius;
     return 1.0 - smoothstep(-0.75, 0.25, outside);
 }

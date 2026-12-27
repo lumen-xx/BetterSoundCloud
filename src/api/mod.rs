@@ -353,6 +353,13 @@ impl Client {
         .await
     }
 
+    pub async fn search_playlists(&self, query: &str) -> Result<Vec<Playlist>, Error> {
+        let page: Page<Playlist> = self
+            .get("/playlists", &[("q", query), PAGED, ("limit", "100")])
+            .await?;
+        Ok(page.collection)
+    }
+
     pub async fn genre(&self, genre: &str) -> Result<Vec<Track>, Error> {
         let page: Page<Track> = self
             .get(

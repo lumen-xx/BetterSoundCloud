@@ -7,7 +7,8 @@ use lucide_icons::Icon;
 
 use super::{notice, padded, rows};
 use crate::api::auth::REDIRECT_URI;
-use crate::app::{App, List, Message, Page, Popup, Remote, Session};
+use crate::api::model::{Playlist, Waiting};
+use crate::app::{App, Find, List, Message, Page, Popup, Remote, Session};
 use crate::art::Size;
 use crate::store::{Accent, Backdrop, Equalizer};
 use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, sides, strong};
@@ -182,7 +183,7 @@ fn connect(app: &App) -> Element<'_, Message> {
 /// The top of a page about one list of songs.
 fn header<'a>(
     picture: Element<'a, Message>,
-    kind: &'a str,
+    kind: impl iced::widget::text::IntoFragment<'a>,
     title: &'a str,
     detail: String,
     tools: Option<Row<'a, Message>>,
@@ -455,22 +456,56 @@ fn playlists(app: &App) -> Element<'_, Message> {
 }
 
 fn search(app: &App) -> Element<'_, Message> {
-    let list = remote(
-        &app.results,
-        Vec::is_empty,
-        (
-            "No songs found",
-            "Try another spelling, or paste a link to a track.",
-        ),
-        |_| {
-            column![
-                rows::tracks(app, List::Results, None),
-                more(app, app.results_next.as_ref(), Message::MoreResults)
-            ]
-            .into()
-        },
-    );
-    padded(column![title(format!("“{}”", app.searched)), list].spacing(18))
+    let tab = |find: Find| {
+        let selected = app.find == find;
+        let color = if selected { TEXT } else { MUTED };
+        button(label(format!("{find:?}"), 13.0, color))
+            .on_press(Message::Find(find))
+            .padding(sides(6.0, 12.0))
+            .style(move |_, status| theme::row_button(status, selected))
+    };
+    let tabs = row![tab(Find::Songs), tab(Find::Playlists), tab(Find::Albums)].spacing(4);
+    let songs = || {
+        remote(
+            &app.results,
+            Vec::is_empty,
+            (
+                "No songs found",
+                "Try another spelling, or paste a link to a track.",
+            ),
+            |_| {
+                column![
+                    rows::tracks(app, List::Results, None),
+                    more(app, app.results_next.as_ref(), Message::MoreResults)
+                ]
+                .into()
+            },
+        )
+    };
+    let playlists = |albums: bool, nothing| {
+        let wanted = move |playlist: &&Playlist| playlist.is_album() == albums;
+        remote(
+            &app.found,
+            move |found: &Vec<Playlist>| !found.iter().any(|playlist| wanted(&playlist)),
+            (nothing, "Try another spelling."),
+            move |found| {
+                let tiles = found.iter().filter(wanted);
+                let tiles = tiles.map(|playlist| rows::found_tile(app, playlist));
+                Row::with_children(tiles)
+                    .spacing(8)
+                    .wrap()
+                    .vertical_spacing(14)
+                    .into()
+            },
+        )
+    };
+    let list = match app.find {
+        Find::Songs => songs(),
+        Find::Playlists => playlists(false, "No playlists found"),
+        Find::Albums => playlists(true, "No albums found"),
+    };
+    let head = column![title(format!("“{}”", app.searched)), tabs].spacing(12);
+    padded(column![head, list].spacing(18))
 }
 
 fn downloads(app: &App) -> Element<'_, Message> {
@@ -565,7 +600,8 @@ impl<M> canvas::Program<M> for Dashes {
 }
 
 fn playlist<'a>(app: &'a App, urn: &'a str) -> Element<'a, Message> {
-    let Some(playlist) = app.playlist(urn) else {
+    let own = app.playlist(urn).is_some();
+    let Some(playlist) = app.any_playlist(urn) else {
         return notice(
             Icon::ListMusic,
             "Playlist not found",
@@ -573,18 +609,19 @@ fn playlist<'a>(app: &'a App, urn: &'a str) -> Element<'a, Message> {
         );
     };
     let list = List::Playlist(urn.to_owned());
-    let kind = if playlist.sharing == "private" {
-        "Private playlist"
-    } else {
-        "Public playlist"
+    let kind = match (own, playlist.sharing.as_str()) {
+        (true, "private") => "Private playlist".to_owned(),
+        (true, _) => "Public playlist".to_owned(),
+        _ if playlist.is_album() => format!("Album by {}", playlist.user.username),
+        _ => format!("Playlist by {}", playlist.user.username),
     };
     let tools = play_buttons(list.clone())
-        .push(
+        .push(own.then(|| {
             icon_button(Icon::Pencil, 15.0, MUTED).on_press(Message::Popup(Popup::Rename(
                 playlist.clone(),
                 playlist.title.clone(),
-            ))),
-        )
+            )))
+        }))
         .push((!playlist.permalink_url.is_empty()).then(|| {
             icon_button(Icon::ExternalLink, 15.0, MUTED)
                 .on_press(Message::OpenLink(playlist.permalink_url.clone()))
@@ -599,7 +636,7 @@ fn playlist<'a>(app: &'a App, urn: &'a str) -> Element<'a, Message> {
     let nothing = ("This playlist is empty", "Add songs from any song's menu.");
     let content = match app.playlist_tracks.get(urn) {
         Some(tracks) => remote(tracks, Vec::is_empty, nothing, |_| {
-            rows::tracks(app, list, Some(playlist))
+            rows::tracks(app, list, own.then_some(playlist))
         }),
         None => rows::waiting_rows(),
     };
@@ -772,11 +809,41 @@ fn backdrops(app: &App) -> Element<'_, Message> {
         .into()
 }
 
+/// Whether the likes and playlist changes made here have reached SoundCloud.
+fn sync_state(sync: Option<&Waiting>) -> (String, Option<(&'static str, Message)>) {
+    let Some(sync) = sync else {
+        return ("Checking…".into(), None);
+    };
+    let again = Some(("Send again", Message::SyncCheck(true)));
+    if sync.needs_relogin {
+        return (
+            "SoundCloud wants you to sign in again before it takes your likes and playlists".into(),
+            Some(("Sign in again", Message::SignIn)),
+        );
+    }
+    let changes = rows::count(u64::from(sync.waiting()), "change");
+    match sync.waiting() {
+        0 => (
+            "Your likes and playlists are on your account".into(),
+            Some(("Check", Message::SyncCheck(false))),
+        ),
+        _ if sync.stuck() > 0 => (format!("{changes} didn't reach SoundCloud yet"), again),
+        _ if sync.retry_in_sec > 0 => (
+            format!(
+                "{changes} waiting for SoundCloud, next try in {} min",
+                sync.retry_in_sec.div_ceil(60)
+            ),
+            again,
+        ),
+        _ => (format!("{changes} on the way to SoundCloud"), None),
+    }
+}
+
 fn settings(app: &App) -> Element<'_, Message> {
     let settings = &app.settings;
     fn option<'a>(
         name: &'a str,
-        detail: &'a str,
+        detail: impl iced::widget::text::IntoFragment<'a>,
         control: impl Into<Element<'a, Message>>,
     ) -> Element<'a, Message> {
         row![
@@ -864,7 +931,7 @@ fn settings(app: &App) -> Element<'_, Message> {
     let account: Element<'_, Message> = match app.user() {
         Some(user) => option(
             "SoundCloud",
-            &user.username,
+            user.username.as_str(),
             rows::plain_button("Disconnect", Message::Disconnect),
         ),
         None => option(
@@ -874,11 +941,17 @@ fn settings(app: &App) -> Element<'_, Message> {
         ),
     };
 
+    let sync = app.user().map(|_| {
+        let (state, action) = sync_state(app.sync.as_ref());
+        let action = action.map(|(name, message)| rows::plain_button(name, message));
+        option("Sync with SoundCloud", state, row![action])
+    });
+
     padded(
         container(
             column![
                 strong("Settings", 30.0),
-                section("Account", column![account]),
+                section("Account", column![account, sync]),
                 section(
                     "Appearance",
                     column![

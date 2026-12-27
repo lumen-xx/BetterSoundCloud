@@ -3,6 +3,7 @@
 pub mod now_playing;
 mod pages;
 mod player_bar;
+pub mod queue;
 mod rows;
 mod sidebar;
 mod topbar;
@@ -16,6 +17,7 @@ use crate::app::{App, Message, Popup};
 use crate::theme::{self, MUTED, TEXT, label, scrolled, sides, strong};
 use crate::widgets::backdrop::Scenery;
 use crate::widgets::controls::presses;
+use crate::widgets::drag::dragging;
 use crate::widgets::motion::motion;
 
 pub use pages::shelf_id;
@@ -25,11 +27,31 @@ pub use rows::time;
 pub const ROW: f32 = 57.0;
 /// The scrollable every page lies in.
 pub const PAGE: &str = "page";
+/// Around the sheet the pages lie on.
+const EDGE: f32 = 7.0;
 /// The window shows what is behind it, blurred by the system.
 pub const GLASS: bool = cfg!(target_os = "macos");
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let page = container(column![turning(app), player_bar::view(app)])
+    let open = queue::openness(app);
+    let page = turning(app);
+    // Slides in at its full width; squeezing it would cut the names anew all the time.
+    let next = (open > 0.001).then(|| {
+        let next = container(queue::view(app, false))
+            .width(queue::WIDTH)
+            .height(Fill)
+            .padding(iced::Padding::ZERO.bottom(player_bar::HEIGHT))
+            .style(|_| {
+                let mut style = theme::filled(theme::BAR, 0.0);
+                style.border.radius = iced::border::right(11.0);
+                style
+            });
+        let away = Vector::new((1.0 - open) * queue::WIDTH, 0.0);
+        container(motion(opaque(next)).offset(away)).align_right(Fill)
+    });
+    // The pages scroll through below the bar.
+    let bar = container(opaque(player_bar::view(app))).align_bottom(Fill);
+    let page = container(stack![page, next, bar])
         .style(theme::panel)
         .clip(true);
     let main = row![
@@ -37,8 +59,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         column![
             topbar::view(app),
             container(page).padding(iced::Padding {
-                right: 7.0,
-                bottom: 7.0,
+                right: EDGE,
+                bottom: EDGE,
                 ..iced::Padding::ZERO
             }),
         ],
@@ -62,6 +84,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         container(main).style(move |_| theme::filled(theme::with_alpha(pane, tint), 0.0))
     ];
 
+    layers = layers.push(player_bar::peek(app));
     let shown = app.open.interpolate(0.0, 1.0, app.now);
     if shown > 0.001 {
         // Moved as a whole: laid out lower, it would be squeezed into the room that is left.
@@ -95,7 +118,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
             },
         ));
     }
-    layers.push(presses(Message::Pressed)).into()
+    layers = layers.push(presses(Message::Pressed));
+    if let Some(drag) = &app.dragged {
+        layers = layers
+            .push(queue::ghost(app, drag))
+            .push(dragging(Message::DragMoved, Message::Dropped));
+    }
+    layers.into()
 }
 
 /// The song's menu, where the mouse was pressed; it opens to the other side near an edge.
@@ -167,7 +196,10 @@ fn turning(app: &App) -> Element<'_, Message> {
     let (backdrop, colors) = (app.settings.backdrop, backdrop_colors(app));
     let mut layers = stack![
         Scenery::page(backdrop, colors),
-        container(pages::view(app)).height(Fill)
+        // Beside the queue; the backdrop goes on below it.
+        container(pages::view(app))
+            .height(Fill)
+            .padding(iced::Padding::ZERO.right(queue::WIDTH * queue::openness(app)))
     ];
     if arrived < 1.0 {
         let veil = (1.0 - arrived).powf(0.7);
@@ -262,7 +294,7 @@ pub fn padded<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Messa
     scrolled(container(content).padding(iced::Padding {
         top: 28.0,
         right: 30.0,
-        bottom: 30.0,
+        bottom: 30.0 + player_bar::HEIGHT,
         left: 30.0,
     }))
     .id(iced::widget::Id::new(PAGE))

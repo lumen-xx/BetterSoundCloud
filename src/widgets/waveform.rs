@@ -24,6 +24,15 @@ pub struct Waveform<'a, M> {
     pub detailed: bool,
     pub drag: Box<dyn Fn(f64) -> M + 'a>,
     pub release: M,
+    /// Hears where the mouse is, to show the time there. Without it, the time is on the wave.
+    pub peek: Option<Box<dyn Fn(Option<Peek>) -> M + 'a>>,
+}
+
+/// A moment under the mouse, and where the wave is in the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Peek {
+    pub at: f64,
+    pub wave: Rectangle,
 }
 
 pub struct State {
@@ -32,6 +41,7 @@ pub struct State {
     grown: f32,
     hover: f32,
     dragging: bool,
+    peeking: bool,
     at: Instant,
     time: f32,
 }
@@ -43,6 +53,7 @@ impl Default for State {
             grown: 0.0,
             hover: 0.0,
             dragging: false,
+            peeking: false,
             at: Instant::now(),
             time: 0.0,
         }
@@ -123,7 +134,23 @@ impl<M: Clone> canvas::Program<M> for Waveform<'_, M> {
                     let message = (self.drag)(self.seconds(place.x, bounds));
                     return Some(canvas::Action::publish(message).and_capture());
                 }
-                (cursor.is_over(bounds) || state.hover > 0.0).then(canvas::Action::request_redraw)
+                let over = cursor.position_over(bounds).filter(|_| usable);
+                if let Some(peek) = &self.peek
+                    && (over.is_some() || state.peeking)
+                {
+                    state.peeking = over.is_some();
+                    let place = over.map(|place| Peek {
+                        at: self.seconds(place.x, bounds),
+                        wave: bounds,
+                    });
+                    return Some(canvas::Action::publish(peek(place)));
+                }
+                (over.is_some() || state.hover > 0.0).then(canvas::Action::request_redraw)
+            }
+            Event::Mouse(mouse::Event::CursorLeft) if state.peeking && !state.dragging => {
+                state.peeking = false;
+                let peek = self.peek.as_ref()?;
+                Some(canvas::Action::publish(peek(None)))
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
@@ -209,7 +236,7 @@ impl<M: Clone> canvas::Program<M> for Waveform<'_, M> {
                 theme::white(0.55 + 0.45 * state.hover),
             );
         }
-        if let Some(x) = pointer.filter(|_| state.hover > 0.05) {
+        if let Some(x) = pointer.filter(|_| self.peek.is_none() && state.hover > 0.05) {
             let time = crate::views::time(self.seconds(x + bounds.x, bounds));
             let size = Size::new(time.len() as f32 * 6.2 + 10.0, 17.0);
             let left = (x - size.width / 2.0).clamp(0.0, (bounds.width - size.width).max(0.0));

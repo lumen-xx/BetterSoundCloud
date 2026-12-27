@@ -1,10 +1,11 @@
 [workspace]
 members = ["crates/sc-audio"]
+exclude = ["vendor"]
 resolver = "3"
 
 [package]
 name = "better-soundcloud"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -43,6 +44,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+
+# See vendor/iced_wgpu/CHANGES.md.
+[patch.crates-io]
+iced_wgpu = { path = "vendor/iced_wgpu" }
 
 [dev-dependencies]
 iced_test = "0.14"

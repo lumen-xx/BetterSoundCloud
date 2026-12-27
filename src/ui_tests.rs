@@ -18,6 +18,7 @@ fn demo_app() -> App {
         Message::Likes(Ok(Batch {
             collection: demo::likes(),
             next_href: None,
+            refreshing: false,
         })),
         Message::Playlists(Ok(demo::playlists())),
     ] {
@@ -137,6 +138,7 @@ async fn blocked_songs_explain_themselves_instead_of_playing() {
     drop(app.update(Message::Likes(Ok(Batch {
         collection: tracks,
         next_href: None,
+        refreshing: false,
     }))));
     drop(app.update(Message::Play(List::Likes, 0)));
     assert_eq!(app.player.phase, Phase::Idle);
@@ -326,6 +328,7 @@ async fn long_lists_go_on_by_themselves_and_shuffle_covers_all_of_them() {
     drop(app.update(Message::Likes(Ok(Batch {
         collection: many(0, 100),
         next_href: Some("2".into()),
+        refreshing: false,
     }))));
     drop(app.update(Message::Go(Page::Likes)));
     app.now += std::time::Duration::from_secs(1);
@@ -340,10 +343,12 @@ async fn long_lists_go_on_by_themselves_and_shuffle_covers_all_of_them() {
     drop(app.update(Message::LikesMore(Ok(Batch {
         collection: many(98, 200),
         next_href: Some("3".into()),
+        refreshing: false,
     }))));
     drop(app.update(Message::LikesMore(Ok(Batch {
         collection: many(200, 250),
         next_href: None,
+        refreshing: false,
     }))));
     assert_eq!(app.list(&List::Likes).len(), 250);
     assert_eq!(app.player.queue.upcoming().count(), 249);
@@ -356,6 +361,7 @@ async fn a_page_that_fails_to_load_waits_for_the_user() {
     drop(app.update(Message::Likes(Ok(Batch {
         collection: many(0, 3),
         next_href: Some("2".into()),
+        refreshing: false,
     }))));
     drop(app.update(Message::Go(Page::Likes)));
     app.now += std::time::Duration::from_secs(1);
@@ -393,4 +399,129 @@ async fn an_accent_colours_the_background_but_not_the_big_player() {
     drop(app.update(Message::ToggleNowPlaying));
     assert_eq!(views::accent(&app), crate::theme::TEXT);
     drop(app.update(Message::Accent(Accent::White)));
+}
+
+/// Presses, moves and lets go, as the mouse does it in the window.
+fn drag(app: &mut App, from: iced::Point, to: iced::Point) {
+    use iced::{Event, mouse};
+    let moved = |position| Event::Mouse(mouse::Event::CursorMoved { position });
+    let step = |app: &mut App, at, events: Vec<Event>| {
+        let mut ui = ui(app);
+        ui.point_at(at);
+        ui.simulate(events);
+        let messages: Vec<Message> = ui.into_messages().collect();
+        for message in messages {
+            drop(app.update(message));
+        }
+    };
+    let near = iced::Point::new(from.x + 20.0, from.y);
+    let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    step(app, from, vec![press, moved(from), moved(near)]);
+    assert!(app.dragged.is_some(), "nothing was picked up");
+    step(app, to, vec![moved(to)]);
+    step(app, to, vec![release]);
+    assert!(app.dragged.is_none());
+}
+
+fn coming(app: &App) -> Vec<String> {
+    let coming = app.player.queue.upcoming().take(3);
+    coming.map(|(_, track)| track.title.clone()).collect()
+}
+
+fn open_queue(app: &mut App) -> iced::Rectangle {
+    drop(app.update(Message::ToggleQueue));
+    app.now += std::time::Duration::from_secs(1);
+    assert!(shows(app, "Up next"));
+    views::queue::list_bounds(app).unwrap()
+}
+
+#[tokio::test]
+async fn songs_can_be_dragged_into_the_queue_and_within_it() {
+    let mut app = demo_app();
+    drop(app.update(Message::Play(List::Likes, 0)));
+    drop(app.update(Message::Go(Page::Likes)));
+    app.now += std::time::Duration::from_secs(1);
+    // As large as the simulated window.
+    app.size = iced::Size::new(1024.0, 768.0);
+    let list = open_queue(&mut app);
+    let playing = app.player.queue.current().unwrap().urn.clone();
+    let before = coming(&app);
+    let at = |row: f32| iced::Point::new(list.x + 80.0, list.y + row * 50.0);
+    // The first of the next songs behind the second.
+    drag(&mut app, at(0.5), at(2.1));
+    assert_eq!(coming(&app)[..2], [before[1].clone(), before[0].clone()]);
+    // A liked song in front of all of them.
+    let liked = app.list(&List::Likes)[4].title.clone();
+    drag(
+        &mut app,
+        iced::Point::new(420.0, 52.0 + 28.0 + 166.0 + 57.0 * 4.5),
+        at(0.1),
+    );
+    assert_eq!(coming(&app)[0], liked);
+    // Dropped elsewhere, nothing happens, and no drag counts as a click.
+    let now = coming(&app);
+    drag(&mut app, at(0.5), iced::Point::new(400.0, 300.0));
+    assert_eq!(coming(&app), now);
+    assert_eq!(app.player.queue.current().unwrap().urn, playing);
+    let place = app.player.queue.upcoming().next().unwrap().0;
+    drop(app.update(Message::Unqueue(place)));
+    assert_eq!(coming(&app)[0], now[1]);
+}
+
+#[tokio::test]
+async fn the_lyrics_button_is_only_there_for_songs_with_lyrics() {
+    use crate::app::Panel;
+    use crate::lyrics::Lyrics;
+    let mut app = demo_app();
+    drop(app.update(Message::Play(List::Likes, 0)));
+    drop(app.update(Message::ShowPanel(Panel::Lyrics)));
+    assert_eq!(app.shown_panel(), Some(Panel::Lyrics));
+    app.lyrics = Lyrics::Missing;
+    assert!(!app.has_lyrics());
+    assert_eq!(app.shown_panel(), None);
+    // They come back with the next song that has some.
+    app.lyrics = Lyrics::Plain("words".into());
+    assert_eq!(app.shown_panel(), Some(Panel::Lyrics));
+}
+
+#[tokio::test]
+async fn changes_that_do_not_reach_soundcloud_are_told() {
+    use crate::api::model::Waiting;
+    let mut app = demo_app();
+    drop(app.update(Message::Go(Page::Settings)));
+    app.now += std::time::Duration::from_secs(1);
+    drop(app.update(Message::Synced(Ok(Waiting::default()))));
+    assert!(shows(&app, "Your likes and playlists are on your account"));
+    assert!(app.toast.is_none());
+    drop(app.update(Message::Synced(Ok(Waiting {
+        needs_relogin: true,
+        pending_count: 2,
+        ..Waiting::default()
+    }))));
+    assert!(app.toast.is_some());
+    assert!(shows(&app, "Sign in again"));
+}
+
+#[tokio::test]
+async fn search_has_tabs_for_playlists_and_albums() {
+    let mut app = demo_app();
+    app.query = "e".into();
+    drop(app.update(Message::Search));
+    drop(app.update(Message::Results(
+        1,
+        Ok(Batch {
+            collection: demo::likes(),
+            next_href: None,
+            refreshing: false,
+        }),
+    )));
+    app.now += std::time::Duration::from_secs(1);
+    click(&mut app, "Albums");
+    drop(app.update(Message::Found(1, Ok(demo::albums()))));
+    assert!(shows(&app, "Late night") && !shows(&app, "Focus"));
+    // An old answer doesn't replace a new search.
+    drop(app.update(Message::Found(0, Ok(Vec::new()))));
+    app.find = crate::app::Find::Playlists;
+    assert!(shows(&app, "Focus") && !shows(&app, "Late night"));
 }

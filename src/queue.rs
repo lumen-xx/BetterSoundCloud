@@ -94,6 +94,17 @@ impl Queue {
         self.tracks.get(self.order[self.following(false)?])
     }
 
+    /// The next few tracks, to load them early.
+    pub fn ahead(&self, count: usize) -> Vec<Track> {
+        let mut ahead: Vec<Track> = self.peek().into_iter().cloned().collect();
+        for (_, track) in self.upcoming().take(count) {
+            if ahead.len() < count && ahead.iter().all(|known| known.urn != track.urn) {
+                ahead.push(track.clone());
+            }
+        }
+        ahead
+    }
+
     pub fn advance(&mut self, skip: bool) -> bool {
         match self.following(skip) {
             Some(at) => {
@@ -122,6 +133,43 @@ impl Queue {
             .map(|(place, &index)| (place, &self.tracks[index]))
     }
 
+    /// How many tracks follow the current one.
+    pub fn coming(&self) -> usize {
+        self.order.len().saturating_sub(self.at + 1)
+    }
+
+    /// Whether this track is still waiting at this place.
+    fn waits(&self, place: usize, urn: &str) -> bool {
+        place > self.at
+            && self
+                .order
+                .get(place)
+                .is_some_and(|&index| self.tracks[index].urn == urn)
+    }
+
+    /// Moves a waiting track in front of the `before`th of the next tracks.
+    pub fn shift(&mut self, place: usize, urn: &str, before: usize) {
+        if !self.waits(place, urn) {
+            return;
+        }
+        let index = self.order.remove(place);
+        let to = self.at + 1 + before;
+        let to = if to > place { to - 1 } else { to };
+        self.order.insert(to.min(self.order.len()), index);
+    }
+
+    /// Takes a waiting track out.
+    pub fn remove(&mut self, place: usize) {
+        if place <= self.at || place >= self.order.len() {
+            return;
+        }
+        let gone = self.order.remove(place);
+        self.tracks.remove(gone);
+        for index in &mut self.order {
+            *index -= usize::from(*index > gone);
+        }
+    }
+
     pub fn jump(&mut self, place: usize) -> bool {
         let valid = place < self.order.len();
         if valid {
@@ -132,11 +180,16 @@ impl Queue {
 
     /// Plays a track right after the current one.
     pub fn insert_next(&mut self, track: Track) {
+        self.insert(0, track);
+    }
+
+    /// Adds a track in front of the `before`th of the next tracks.
+    pub fn insert(&mut self, before: usize, track: Track) {
         if track.is_blocked() {
             return;
         }
         self.tracks.push(track);
-        let place = (self.at + 1).min(self.order.len());
+        let place = (self.at + 1 + before).min(self.order.len());
         self.order.insert(place, self.tracks.len() - 1);
     }
 
@@ -281,6 +334,51 @@ mod tests {
         assert!(!queue.extend(tracks(2)));
         assert!(queue.extend(tracks(5)));
         assert_eq!(queue.upcoming().count(), 5);
+    }
+
+    #[test]
+    fn waiting_tracks_can_be_moved_added_and_taken_out() {
+        let order =
+            |queue: &Queue| -> String { queue.upcoming().map(|(_, t)| t.urn.as_str()).collect() };
+        let mut queue = Queue::default();
+        queue.set(&tracks(6), 1);
+        assert_eq!((order(&queue).as_str(), queue.coming()), ("2345", 4));
+        queue.shift(2, "2", 3);
+        assert_eq!(order(&queue), "3425");
+        queue.shift(5, "5", 0);
+        assert_eq!(order(&queue), "5342");
+        // Its own place, a track that has moved on, and the playing one.
+        queue.shift(3, "3", 2);
+        queue.shift(3, "4", 0);
+        queue.shift(1, "1", 3);
+        assert_eq!(order(&queue), "5342");
+        let x = Track {
+            urn: "x".into(),
+            ..Track::default()
+        };
+        queue.insert(4, x);
+        assert_eq!(order(&queue), "5342x");
+        queue.remove(3);
+        queue.remove(1);
+        assert_eq!(order(&queue), "542x");
+        assert_eq!(now(&queue), "1");
+        queue.jump(5);
+        assert_eq!(now(&queue), "x");
+    }
+
+    #[test]
+    fn the_next_few_songs_are_known_early_even_after_a_shuffle() {
+        let mut queue = Queue::default();
+        queue.set(&tracks(9), 0);
+        let urns = |queue: &Queue| -> Vec<String> {
+            queue.ahead(3).into_iter().map(|track| track.urn).collect()
+        };
+        assert_eq!(urns(&queue), ["1", "2", "3"]);
+        queue.toggle_shuffle();
+        let coming: Vec<_> = queue.upcoming().map(|(_, t)| t.urn.clone()).collect();
+        assert_eq!(urns(&queue), coming[..3]);
+        queue.jump(8);
+        assert!(urns(&queue).is_empty());
     }
 
     #[test]

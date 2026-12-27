@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use url::Url;
 
-use super::model::{Page, Playlist, Track, User};
+use super::model::{Page, Playlist, Track, User, Waiting};
 use super::{Audio, Error, USER_AGENT, retry_after};
 
 const API: &str = "https://api.scnative.space";
@@ -341,6 +341,18 @@ impl Relay {
             tokio::time::sleep(self.inner.pause * 2).await;
             value = self.get(path, &asked).await?;
         }
+        let sync = &value["sync"];
+        if number == 0 && sync.is_object() {
+            // Tells why a list differs from soundcloud.com.
+            tracing::info!(
+                "{path}: {} (last complete {}, waiting changes {}, error {})",
+                sync["status"],
+                sync["last_completed_at"],
+                sync["pending_operations"],
+                sync["error_code"]
+            );
+        }
+        let refreshing = sync["status"] == "refreshing";
         let next = value["has_more"].as_bool().unwrap_or(false).then(|| {
             let query = url::form_urlencoded::Serializer::new(String::new())
                 .extend_pairs(query)
@@ -350,6 +362,7 @@ impl Relay {
         Ok(Page {
             collection: entries(&mut value),
             next_href: next,
+            refreshing,
         })
     }
 
@@ -387,6 +400,23 @@ impl Relay {
 
     pub async fn search(&self, query: &str) -> Result<Page<Track>, Error> {
         self.page("/tracks", &[("q", query)], 0, PAGE).await
+    }
+
+    pub async fn search_playlists(&self, query: &str) -> Result<Vec<Playlist>, Error> {
+        let mut all = Vec::new();
+        // Albums are rare among them, so it takes a few pages to find some.
+        for number in 0..3 {
+            let page = self.page("/playlists", &[("q", query)], number, 50).await;
+            let mut page = match page {
+                Err(_) if number > 0 => break,
+                page => page?,
+            };
+            all.append(&mut page.collection);
+            if page.next_href.is_none() {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     pub async fn genre(&self, genre: &str) -> Result<Vec<Track>, Error> {
@@ -436,6 +466,21 @@ impl Relay {
     }
 
     // Writing
+
+    /// Which changes haven't reached SoundCloud yet.
+    pub async fn sync(&self) -> Result<Waiting, Error> {
+        match self.get("/me/sync", &[]).await {
+            Err(Error::Status(404)) => Ok(Waiting::default()),
+            sync => sync,
+        }
+    }
+
+    /// Asks the server to send the waiting changes now.
+    pub async fn sync_again(&self) -> Result<(), Error> {
+        self.send(Method::POST, "/me/sync/retry", &[], Some(&json!({})))
+            .await?;
+        Ok(())
+    }
 
     pub async fn set_liked(&self, urn: &str, liked: bool) -> Result<(), Error> {
         let method = if liked { Method::POST } else { Method::DELETE };

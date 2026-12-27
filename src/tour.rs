@@ -4,10 +4,10 @@ use std::time::{Duration, Instant};
 
 use iced::{Task, window};
 
-use crate::app::{App, List, Message, Page, Panel, Popup};
+use crate::app::{App, Find, List, Message, Page, Panel, Popup};
 use crate::store::{Accent, Backdrop, Scene};
 
-const SHOTS: [&str; 36] = [
+const SHOTS: [&str; 40] = [
     "discover",
     "likes",
     "menu",
@@ -19,6 +19,10 @@ const SHOTS: [&str; 36] = [
     "profile",
     "downloads",
     "settings",
+    "queue-side",
+    "dragging",
+    "albums",
+    "playlists-found",
     "accent-blue",
     "accent-orange",
     "pages-paper",
@@ -81,6 +85,31 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
         "profile" => app.update(Message::Go(Page::Profile)),
         "downloads" => app.update(Message::Go(Page::Downloads)),
         "settings" => app.update(Message::Go(Page::Settings)),
+        "queue-side" => Task::batch([
+            app.update(Message::Go(Page::Likes)),
+            app.update(Message::ToggleQueue),
+        ]),
+        "dragging" => {
+            let track = crate::demo::likes()[5].clone();
+            app.peek = Some(crate::widgets::waveform::Peek {
+                at: 74.0,
+                wave: iced::Rectangle::new(
+                    iced::Point::new(625.0, 738.0),
+                    iced::Size::new(360.0, 22.0),
+                ),
+            });
+            app.update(Message::Drag(track, None, iced::Point::new(1010.0, 256.0)))
+        }
+        "albums" => {
+            app.dragged = None;
+            app.peek = None;
+            Task::batch([
+                app.update(Message::ToggleQueue),
+                app.update(Message::Go(Page::Search)),
+                app.update(Message::Find(Find::Albums)),
+            ])
+        }
+        "playlists-found" => app.update(Message::Find(Find::Playlists)),
         "accent-blue" => app.update(Message::Accent(Accent::Blue)),
         "accent-orange" => Task::batch([
             app.update(Message::Accent(Accent::Orange)),

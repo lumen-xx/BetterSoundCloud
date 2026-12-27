@@ -127,6 +127,15 @@ pub fn playlists() -> Vec<Playlist> {
         .collect()
 }
 
+/// What a search for playlists finds.
+pub fn albums() -> Vec<Playlist> {
+    let mut all = playlists();
+    for album in all.iter_mut().step_by(2) {
+        album.playlist_type = "album".into();
+    }
+    all
+}
+
 fn playlist(index: usize) -> Vec<Track> {
     pick((index..SONGS.len()).step_by(index + 2))
 }

@@ -11,6 +11,7 @@ use iced::widget::{Id, operation};
 use iced::{Size, Subscription, Task, event, window};
 
 use crate::api::auth::Credentials;
+use crate::api::model::Waiting;
 use crate::api::model::{Page as Batch, Playlist, Track, User};
 use crate::api::relay::Relay;
 use crate::api::{self, Audio, Client, Error};
@@ -23,6 +24,7 @@ use crate::store::{self, Accent, Backdrop, Equalizer, Scene, Secrets, Settings};
 use crate::theme;
 use crate::updater::{self, Update};
 use crate::widgets::waveform::Peaks;
+use crate::widgets::waveform::Peek;
 use crate::{demo, local};
 
 pub const SEARCH: &str = "search";
@@ -39,6 +41,15 @@ fn motion(on: bool, millis: u64) -> Animation<bool> {
         .easing(Easing::EaseOutCubic)
 }
 
+/// A song on its way to the queue.
+#[derive(Debug, Clone)]
+pub struct Dragged {
+    pub track: Track,
+    /// Its place, if it is moved within the queue.
+    pub from: Option<usize>,
+    pub at: iced::Point,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
     Likes,
@@ -51,6 +62,15 @@ pub enum Page {
     Search,
     Profile,
     Settings,
+}
+
+/// What the search shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Find {
+    #[default]
+    Songs,
+    Playlists,
+    Albums,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -155,6 +175,26 @@ pub enum Message {
     Pressed(iced::Point),
     /// The song menu shows the playlists to add to.
     MenuPlaylists(bool),
+    /// The next songs beside the pages.
+    ToggleQueue,
+    /// Fetches everything from SoundCloud again.
+    Reload,
+    /// A quiet second look at the likes.
+    LikesAgain,
+    LikesSeen(Result<Batch<Track>, Error>),
+    /// Sends the waiting changes again if asked to, and hears how many there are.
+    SyncCheck(bool),
+    Synced(Result<Waiting, Error>),
+    Find(Find),
+    Found(u64, Result<Vec<Playlist>, Error>),
+    QueueScrolled(bool, f32),
+    Unqueue(usize),
+    /// A song is picked up, with its place if it is in the queue already.
+    Drag(Track, Option<usize>, iced::Point),
+    DragMoved(iced::Point),
+    Dropped,
+    /// The mouse is over the waveform in the bar.
+    Peek(Option<Peek>),
 
     ToggleSidebar,
     Scene(Scene),
@@ -284,6 +324,20 @@ pub struct App {
     /// The new page fading in.
     pub turn: Animation<bool>,
     pub side: Animation<bool>,
+    pub queue_side: Animation<bool>,
+    /// How far the queue is scrolled, beside the pages and in the big player.
+    queue_offsets: [f32; 2],
+    pub dragged: Option<Dragged>,
+    pub peek: Option<Peek>,
+    /// What hasn't reached SoundCloud yet, and when to ask again.
+    pub sync: Option<Waiting>,
+    sync_due: Option<Instant>,
+    /// How often the likes are looked at again after loading them.
+    looks: u8,
+    pub find: Find,
+    pub found: Remote<Vec<Playlist>>,
+    /// Playlists of others that were found.
+    known: HashMap<String, Playlist>,
     pub pop: Animation<bool>,
     /// A shelf being scrolled, and how far it still has to go.
     glide: Option<(usize, f32)>,
@@ -400,6 +454,16 @@ impl App {
             player: Player::new(&settings, launch.tour.is_some()),
             turn: motion(true, 320),
             side: motion(settings.sidebar, 300),
+            queue_side: motion(false, 260),
+            queue_offsets: [0.0; 2],
+            dragged: None,
+            peek: None,
+            sync: None,
+            sync_due: None,
+            looks: 0,
+            find: Find::default(),
+            found: Remote::Idle,
+            known: HashMap::new(),
             pop: motion(true, 260),
             glide: None,
             scene_menu: false,
@@ -508,12 +572,18 @@ impl App {
             &self.open,
             &self.turn,
             &self.side,
+            &self.queue_side,
             &self.pop,
             &self.art_fade,
         ]
         .iter()
         .any(|animation| animation.is_animating(self.now));
-        if self.open.value() || moving || self.glide.is_some() || self.toast.is_some() {
+        if self.open.value()
+            || moving
+            || self.dragged.is_some()
+            || self.glide.is_some()
+            || self.toast.is_some()
+        {
             all.push(window::frames().map(Message::Frame));
         }
         Subscription::batch(all)
@@ -552,6 +622,11 @@ impl App {
             .ready()?
             .iter()
             .find(|playlist| playlist.urn == urn)
+    }
+
+    /// A playlist of the user, or one that was found.
+    pub fn any_playlist(&self, urn: &str) -> Option<&Playlist> {
+        self.playlist(urn).or_else(|| self.known.get(urn))
     }
 
     pub fn current_art(&self) -> Option<&Art> {
@@ -613,6 +688,36 @@ impl App {
     }
 
     /// The songs of a long list that are on the screen or close to it.
+    /// Lyrics only show for songs that have them.
+    pub fn shown_panel(&self) -> Option<Panel> {
+        self.panel
+            .filter(|panel| *panel != Panel::Lyrics || self.has_lyrics())
+    }
+
+    pub fn has_lyrics(&self) -> bool {
+        match self.lyrics {
+            Lyrics::Synced(_) | Lyrics::Plain(_) => true,
+            // Keeps the panel from closing and opening between two songs.
+            Lyrics::Loading => self.panel == Some(Panel::Lyrics),
+            Lyrics::Off | Lyrics::Missing | Lyrics::Failed => false,
+        }
+    }
+
+    pub fn queue_offset(&self) -> f32 {
+        self.queue_offsets[usize::from(self.open.value())]
+    }
+
+    fn queue_covers(&mut self) -> Task<Message> {
+        if crate::views::queue::list_bounds(self).is_none() {
+            return Task::none();
+        }
+        let near = crate::views::queue::near(self);
+        let coming = self.player.queue.upcoming();
+        let coming = coming.skip(near.start).take(near.len());
+        let coming: Vec<_> = coming.map(|(_, track)| track.clone()).collect();
+        self.covers(&coming)
+    }
+
     pub fn rows_near(&self, count: usize) -> std::ops::Range<usize> {
         const AROUND: usize = 14;
         const HEADER: f32 = 200.0;
@@ -695,7 +800,31 @@ impl App {
 
     fn load_likes(&mut self) -> Task<Message> {
         self.likes = Remote::Loading;
+        self.looks = 0;
         Task::perform(self.backend.clone().likes(), Message::Likes)
+    }
+
+    /// The server may just be fetching new likes from SoundCloud.
+    fn look_again(&mut self, refreshing: bool) -> Task<Message> {
+        const LOOKS: u8 = 6;
+        if !refreshing || self.looks >= LOOKS {
+            return Task::none();
+        }
+        self.looks += 1;
+        Task::perform(tokio::time::sleep(Duration::from_secs(8)), |()| {
+            Message::LikesAgain
+        })
+    }
+
+    /// Playlists are only searched once their tab is open.
+    fn find_playlists(&mut self) -> Task<Message> {
+        if self.find == Find::Songs || !self.found.needs_load() || self.searched.is_empty() {
+            return Task::none();
+        }
+        self.found = Remote::Loading;
+        let round = self.search_round;
+        let search = self.backend.clone().search_playlists(self.searched.clone());
+        Task::perform(search, move |result| Message::Found(round, result))
     }
 
     fn load_playlists(&mut self) -> Task<Message> {
@@ -835,6 +964,7 @@ impl App {
         let mut tasks = vec![
             self.artwork([track.artwork().map(str::to_owned)], art::Size::Large),
             self.fetch_lyrics(&track),
+            self.queue_covers(),
         ];
         tasks.push(match self.player.start(fade) {
             Some(load) => run(load),
@@ -870,14 +1000,22 @@ impl App {
         )
     }
 
+    fn look_ahead(&mut self) -> Task<Message> {
+        match self.player.wanted() {
+            Some(track) => self.fetch(track),
+            None => Task::none(),
+        }
+    }
+
     /// Gets the next track into memory early, or finds more music when the queue runs out.
     fn prepare_next(&mut self) -> Task<Message> {
         // The list goes on after the songs loaded so far.
         let ends = self.player.queue.upcoming().next().is_none();
         let goes_on = self.playing_from == Some(List::Likes) && self.likes_next.is_some();
         let more = (ends && goes_on).then(|| self.update(Message::MoreLikes));
-        if let Some(next) = self.player.queue.peek().cloned() {
-            let next = self.fetch(next);
+        self.player.trim();
+        if self.player.queue.peek().is_some() {
+            let next = self.look_ahead();
             return Task::batch([next, more.unwrap_or_else(Task::none)]);
         }
         if let Some(more) = more {
@@ -975,6 +1113,9 @@ impl App {
                 }
             });
         }
+        if self.sync_due.is_some_and(|due| due <= self.now) {
+            tasks.push(self.update(Message::SyncCheck(false)));
+        }
         if let Some(fade) = self.player.due(self.settings.crossfade) {
             tasks.push(self.advance(false, Some(fade)));
         }
@@ -999,6 +1140,13 @@ impl App {
         if let Lyrics::Synced(lines) = &self.lyrics {
             let target = crate::views::now_playing::lyric_offset(self, lines);
             self.scroll += (target - self.scroll) * (1.0 - (-elapsed * 6.0).exp());
+        }
+        let pull = crate::views::queue::pull(self) * elapsed;
+        if pull != 0.0 {
+            return operation::scroll_by(
+                crate::views::queue::id(self.open.value()),
+                AbsoluteOffset { x: 0.0, y: pull },
+            );
         }
         let Some((shelf, left)) = self.glide else {
             return Task::none();
@@ -1096,6 +1244,10 @@ impl App {
         self.all_likes = false;
         self.playing_from = None;
         self.liked.clear();
+        self.sync = None;
+        self.sync_due = None;
+        self.found = Remote::Idle;
+        self.known.clear();
         self.playlists = Remote::Idle;
         self.playlist_tracks.clear();
         self.recent = Remote::Idle;
@@ -1112,6 +1264,11 @@ impl App {
         } else {
             self.say(error.to_string());
         }
+    }
+
+    /// The server sends a change on within seconds, if all goes well.
+    fn sync_soon(&mut self) {
+        self.sync_due = Some(Instant::now() + Duration::from_secs(7));
     }
 
     fn mark_liked(&mut self, tracks: &[Track]) {
@@ -1159,6 +1316,7 @@ impl App {
             };
         }
         match key {
+            Key::Named(Named::Escape) if self.dragged.is_some() => self.dragged = None,
             Key::Named(Named::Escape) if self.popup.is_some() => self.popup = None,
             Key::Named(Named::Escape) if self.scene_menu => self.scene_menu = false,
             Key::Character(letter) if letter == "b" && self.open.value() => {
@@ -1167,6 +1325,7 @@ impl App {
             Key::Named(Named::Escape) if self.open.value() => {
                 self.open.go_mut(false, Instant::now())
             }
+            Key::Character(letter) if letter == "m" => return self.update(Message::Mute),
             Key::Named(Named::Space) => return self.update(Message::Toggle),
             Key::Named(Named::ArrowRight) => self.seek(self.player.position() + 5.0),
             Key::Named(Named::ArrowLeft) => self.seek(self.player.position() - 5.0),
@@ -1254,15 +1413,13 @@ impl App {
                 } else {
                     Some(panel)
                 };
-                let coming: Vec<_> = self.player.queue.upcoming().take(80).collect();
-                let coming: Vec<_> = coming.into_iter().map(|(_, track)| track.clone()).collect();
-                let covers = self.covers(&coming);
+                self.queue_offsets[1] = 0.0;
                 if !self.open.value() {
                     let open = self.update(Message::ToggleNowPlaying);
                     self.panel = Some(panel);
-                    return Task::batch([covers, open]);
+                    return Task::batch([self.queue_covers(), open]);
                 }
-                return covers;
+                return self.queue_covers();
             }
             Message::Popup(popup) => {
                 self.playlist_name.clear();
@@ -1277,6 +1434,54 @@ impl App {
             }
             Message::ClosePopup => self.popup = None,
             Message::Pressed(at) => self.pressed = at,
+            Message::ToggleQueue => {
+                self.now = Instant::now();
+                let open = !self.queue_side.value();
+                self.queue_side.go_mut(open, self.now);
+                self.queue_offsets[0] = 0.0;
+                let top = operation::scroll_to(
+                    crate::views::queue::id(false),
+                    AbsoluteOffset { x: 0.0, y: 0.0 },
+                );
+                return Task::batch([top, self.queue_covers()]);
+            }
+            Message::QueueScrolled(big, offset) => {
+                self.queue_offsets[usize::from(big)] = offset;
+                return self.queue_covers();
+            }
+            Message::Unqueue(place) => {
+                self.player.queue.remove(place);
+                return Task::batch([self.prepare_next(), self.queue_covers()]);
+            }
+            Message::Drag(track, from, at) => {
+                self.popup = None;
+                self.dragged = Some(Dragged { track, from, at });
+            }
+            Message::DragMoved(at) => {
+                if let Some(dragged) = &mut self.dragged {
+                    dragged.at = at;
+                }
+            }
+            Message::Peek(peek) => self.peek = peek,
+            Message::Dropped => {
+                let target = crate::views::queue::target(self);
+                let (Some(dragged), Some(before)) = (self.dragged.take(), target) else {
+                    return Task::none();
+                };
+                let Dragged { track, from, .. } = dragged;
+                if track.is_blocked() {
+                    self.say("This song only plays on SoundCloud".to_owned());
+                    return Task::none();
+                }
+                if self.player.queue.is_empty() {
+                    return self.update(Message::PlayNext(track));
+                }
+                match from {
+                    Some(place) => self.player.queue.shift(place, &track.urn, before),
+                    None => self.player.queue.insert(before, track),
+                }
+                return Task::batch([self.prepare_next(), self.queue_covers()]);
+            }
             Message::MenuPlaylists(shown) => self.menu_playlists = shown,
 
             Message::ToggleSidebar => {
@@ -1329,6 +1534,7 @@ impl App {
             Message::Connected(Ok(user)) => {
                 let avatar = user.avatar_url.clone();
                 self.session = Session::SignedIn(user);
+                self.sync_due = Some(Instant::now());
                 return Task::batch([
                     self.load_likes(),
                     self.load_playlists(),
@@ -1385,12 +1591,14 @@ impl App {
             }
 
             Message::Likes(result) => {
+                let refreshing = result.as_ref().is_ok_and(|page| page.refreshing);
+                let again = self.look_again(refreshing);
                 let next = result.as_ref().ok().and_then(|page| page.next_href.clone());
                 self.likes = result.map(|page| page.collection).into();
                 self.likes_next = next;
                 let tracks = self.list(&List::Likes).to_vec();
                 self.mark_liked(&tracks);
-                let covers = self.covers(&tracks);
+                let covers = Task::batch([self.covers(&tracks), again]);
                 return match self.shelves.is_empty() {
                     true => Task::batch([covers, self.load_shelves()]),
                     false => covers,
@@ -1402,6 +1610,70 @@ impl App {
                 self.offset = offset;
                 if self.rows_near(count) != before {
                     return self.covers_near();
+                }
+            }
+            Message::LikesAgain => {
+                return Task::perform(self.backend.clone().likes(), Message::LikesSeen);
+            }
+            Message::LikesSeen(result) => {
+                let Ok(page) = result else {
+                    return Task::none();
+                };
+                let same = |(new, old): (&Track, &Track)| new.urn == old.urn;
+                let known = self.list(&List::Likes);
+                if known.len() < page.collection.len()
+                    || !page.collection.iter().zip(known).all(same)
+                {
+                    return self.update(Message::Likes(Ok(page)));
+                }
+                return self.look_again(page.refreshing);
+            }
+            Message::SyncCheck(again) => {
+                self.sync_due = None;
+                return Task::perform(self.backend.clone().sync(again), Message::Synced);
+            }
+            Message::Synced(Ok(sync)) => {
+                tracing::info!("changes on their way to SoundCloud: {sync:?}");
+                let trouble = |sync: &Waiting| sync.needs_relogin || sync.stuck() > 0;
+                if trouble(&sync) && !self.sync.as_ref().is_some_and(trouble) {
+                    self.say("Some changes haven't reached SoundCloud. Settings shows more");
+                }
+                self.sync_due =
+                    (sync.waiting() > 0).then(|| Instant::now() + Duration::from_secs(30));
+                self.sync = Some(sync);
+            }
+            Message::Synced(Err(error)) => {
+                tracing::warn!("sync: {error}");
+                self.sync_due = Some(Instant::now() + Duration::from_secs(60));
+            }
+            Message::Reload => {
+                if self.user().is_none() {
+                    return self.scan();
+                }
+                self.sync_due = Some(Instant::now());
+                self.playlist_tracks.clear();
+                let mut tasks = vec![self.load_likes(), self.load_playlists()];
+                if !matches!(self.page, Page::Likes | Page::Library | Page::Playlists) {
+                    tasks.push(self.update(Message::Refresh));
+                }
+                if matches!(self.page, Page::Library) {
+                    tasks.push(self.load_recent());
+                }
+                return Task::batch(tasks);
+            }
+            Message::Find(find) => {
+                self.find = find;
+                return Task::batch([self.scroll_up(), self.find_playlists()]);
+            }
+            Message::Found(round, result) => {
+                if round == self.search_round {
+                    let found = result.as_deref().unwrap_or_default();
+                    let urls: Vec<_> = found.iter().map(|one| one.artwork_url.clone()).collect();
+                    for playlist in found {
+                        self.known.insert(playlist.urn.clone(), playlist.clone());
+                    }
+                    self.found = result.into();
+                    return self.artwork(urls, art::Size::Small);
                 }
             }
             Message::MoreLikes => {
@@ -1493,11 +1765,16 @@ impl App {
                 self.results = Remote::Loading;
                 self.results_next = None;
                 self.loading_more = false;
+                self.found = Remote::Idle;
+                if query.starts_with("https://") {
+                    self.find = Find::Songs;
+                }
+                let playlists = self.find_playlists();
                 let top = self.scroll_up();
                 let search = Task::perform(self.backend.clone().search(query), move |result| {
                     Message::Results(round, result)
                 });
-                return Task::batch([top, self.go(Page::Search), search]);
+                return Task::batch([top, self.go(Page::Search), search, playlists]);
             }
             Message::Results(round, result) => {
                 if round == self.search_round {
@@ -1618,7 +1895,12 @@ impl App {
                     return self.start(None);
                 }
             }
-            Message::SeekDrag(position) => self.dragging = Some(position),
+            Message::SeekDrag(position) => {
+                self.dragging = Some(position);
+                if let Some(peek) = &mut self.peek {
+                    peek.at = position;
+                }
+            }
             Message::SeekEnd => {
                 if let Some(position) = self.dragging.take() {
                     self.seek(position);
@@ -1658,6 +1940,9 @@ impl App {
                         self.player.fetched(&urn, Some(audio));
                         if let Some(load) = self.player.load(None).filter(|_| waiting) {
                             return Task::batch([run(load), peaks]);
+                        }
+                        if matches!(self.player.phase, Phase::Playing | Phase::Paused) {
+                            return Task::batch([peaks, self.look_ahead()]);
                         }
                         return peaks;
                     }
@@ -1736,7 +2021,7 @@ impl App {
                 self.set_liked(&track, !liked);
                 self.failed(&error);
             }
-            Message::LikeDone(..) => {}
+            Message::LikeDone(..) => self.sync_soon(),
             Message::PlaylistName(text) => self.playlist_name = text,
             Message::CreatePlaylist(track) => {
                 let title = self.playlist_name.trim().to_owned();

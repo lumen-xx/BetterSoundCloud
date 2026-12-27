@@ -53,6 +53,9 @@ pub struct Load {
     pub generation: u64,
 }
 
+/// So many of the next tracks are kept in memory.
+const AHEAD: usize = 3;
+
 impl Load {
     pub async fn run(self) -> Result<Option<f64>, String> {
         match self
@@ -164,15 +167,26 @@ impl Player {
     }
 
     /// Keeps only audio that may be needed soon.
-    fn trim(&mut self) {
+    pub fn trim(&mut self) {
         let keep: Vec<String> = self
             .queue
             .current()
             .into_iter()
-            .chain(self.queue.peek())
-            .map(|track| track.urn.clone())
+            .cloned()
+            .chain(self.queue.ahead(AHEAD))
+            .map(|track| track.urn)
             .collect();
         self.ready.retain(|urn, _| keep.contains(urn));
+    }
+
+    /// The first of the next tracks that isn't here yet, unless one is on its way: they come one
+    /// after the other, so the very next one is there first.
+    pub fn wanted(&self) -> Option<Track> {
+        self.queue
+            .ahead(AHEAD)
+            .into_iter()
+            .find(|track| !self.ready.contains_key(&track.urn))
+            .filter(|track| !self.loading.contains_key(&track.urn))
     }
 
     /// Registers a download, unless the audio is here or on its way.
@@ -373,15 +387,20 @@ mod tests {
 
     #[test]
     fn a_download_is_claimed_once_and_old_audio_is_dropped() {
-        let mut player = player(3);
+        let mut player = player(6);
         let first = player.queue.current().unwrap().clone();
         assert!(player.claim(&first).is_some());
         assert!(player.claim(&first).is_none());
-        for urn in ["0", "1", "2"] {
+        for urn in ["0", "1", "5"] {
             arrive(&mut player, urn, 0.1);
         }
         player.trim();
         assert_eq!(player.ready.len(), 2);
-        assert!(!player.ready.contains_key("2"));
+        assert!(!player.ready.contains_key("5"));
+        // One after the other, the nearest first.
+        let next = player.wanted().unwrap();
+        assert_eq!(next.urn, "2");
+        assert!(player.claim(&next).is_some());
+        assert!(player.wanted().is_none());
     }
 }

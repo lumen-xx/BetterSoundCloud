@@ -11,10 +11,10 @@ use crate::api::model::{Access, Playlist, Track};
 use crate::app::{App, List, Message, Popup};
 use crate::art::Size;
 use crate::player::Phase;
-use crate::theme::{
-    self, FAINT, MUTED, TEXT, icon, icon_button, label, line, scrolled, sides, strong,
-};
+use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, line, scrolled, sides};
 use crate::widgets::controls::{dancing, heart_shape, play_overlay};
+use crate::widgets::drag::draggable;
+use crate::widgets::fitted::shortened;
 
 pub const TILE: f32 = 158.0;
 
@@ -147,6 +147,8 @@ pub fn track_row<'a>(
         Access::Preview => Some("Preview"),
         Access::Playable => None,
     };
+    let beside = super::queue::openness(app) * super::queue::WIDTH;
+    let roomy = app.size.width - beside > 840.0;
     let content = row![
         playable(app, track.artwork(), 44.0, 4.0, current),
         column![
@@ -160,12 +162,10 @@ pub fn track_row<'a>(
                 .padding(sides(2.0, 6.0))
                 .style(|_| theme::filled(theme::white(0.07), 4.0))
         }),
-        container(line(
-            track.genre.as_deref().unwrap_or_default(),
-            12.0,
-            FAINT
-        ))
-        .width(110),
+        roomy.then(|| {
+            let genre = track.genre.as_deref().unwrap_or_default();
+            container(line(genre, 12.0, FAINT)).width(110)
+        }),
         heart(app, track, 14.0),
         container(label(time(track.duration as f64 / 1000.0), 12.0, MUTED)).align_right(46),
         icon_button(Icon::Ellipsis, 15.0, MUTED).on_press(Message::Popup(menu.clone())),
@@ -183,7 +183,17 @@ pub fn track_row<'a>(
             }
             style
         });
-    mouse_area(row).on_right_press(Message::Popup(menu)).into()
+    let row = mouse_area(row).on_right_press(Message::Popup(menu));
+    to_queue(row, track)
+}
+
+/// Lets a song be dragged into the queue.
+fn to_queue<'a>(
+    content: impl Into<Element<'a, Message>>,
+    track: &'a Track,
+) -> Element<'a, Message> {
+    let start = |at| Message::Drag(track.clone(), None, at);
+    draggable(content, start, Message::Dropped).into()
 }
 
 /// Opens the song's menu on a right click.
@@ -209,13 +219,7 @@ fn card<'a>(
     let content = column![
         playable(app, url, TILE, 6.0, current),
         column![
-            container(
-                strong(title, 13.5)
-                    .color(color)
-                    .wrapping(iced::widget::text::Wrapping::None)
-            )
-            .width(Fill)
-            .clip(true),
+            shortened(title.to_owned(), 13.5, color, theme::BOLD),
             line(detail, 12.5, MUTED),
         ]
         .spacing(3),
@@ -232,10 +236,8 @@ fn card<'a>(
 pub fn tile<'a>(app: &'a App, track: &'a Track, play: Message) -> Element<'a, Message> {
     let current = app.player.phase != Phase::Idle && app.player.is_current(&track.urn);
     let artist = track.artist().to_owned();
-    with_menu(
-        card(app, track.artwork(), &track.title, artist, current, play),
-        track,
-    )
+    let card = card(app, track.artwork(), &track.title, artist, current, play);
+    to_queue(with_menu(card, track), track)
 }
 
 pub fn playlist_tile<'a>(app: &'a App, playlist: &'a Playlist) -> Element<'a, Message> {
@@ -244,6 +246,18 @@ pub fn playlist_tile<'a>(app: &'a App, playlist: &'a Playlist) -> Element<'a, Me
         playlist.artwork_url.as_deref(),
         &playlist.title,
         count(playlist.track_count, "track"),
+        false,
+        Message::Go(crate::app::Page::Playlist(playlist.urn.clone())),
+    )
+}
+
+/// A playlist or album of someone else.
+pub fn found_tile<'a>(app: &'a App, playlist: &'a Playlist) -> Element<'a, Message> {
+    card(
+        app,
+        playlist.artwork_url.as_deref(),
+        &playlist.title,
+        playlist.user.username.clone(),
         false,
         Message::Go(crate::app::Page::Playlist(playlist.urn.clone())),
     )

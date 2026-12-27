@@ -5,6 +5,9 @@ use iced::wgpu;
 pub mod backdrop;
 pub mod blobs;
 pub mod controls;
+pub mod drag;
+pub mod fitted;
+pub mod frost;
 pub mod motion;
 pub mod waveform;
 

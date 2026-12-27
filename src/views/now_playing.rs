@@ -2,16 +2,17 @@
 //! song's waveform, and lyrics or the queue.
 
 use iced::widget::{Column, button, column, container, image, mouse_area, opaque, pin, row, stack};
-use iced::{Alignment, Color, ContentFit, Element, Fill, Point};
+use iced::{Alignment, Color, ContentFit, Element, Fill, Point, Size};
 use lucide_icons::Icon;
 
-use super::{player_bar, rows};
-use crate::app::{App, Message, Panel, Popup};
+use super::{player_bar, queue, rows};
+use crate::app::{App, Message, Panel};
 use crate::lyrics::{self, Line, Lyrics};
 use crate::store::Scene;
-use crate::theme::{self, MUTED, TEXT, icon, icon_button, label, scrolled, sides, strong};
+use crate::theme::{self, TEXT, icon, label, line, round_button, scrolled, sides, strong};
 use crate::widgets::blobs::{Blobs, blobs};
 use crate::widgets::controls::switch;
+use crate::widgets::fitted::running;
 
 const LYRIC_SIZE: f32 = 25.0;
 const LYRIC_LINE: f32 = 33.0;
@@ -20,6 +21,8 @@ const TOP: f32 = 54.0;
 const SIDE: f32 = 40.0;
 const BOTTOM: f32 = 26.0;
 const GAP: f32 = 16.0;
+/// Above and below the queue.
+const PANEL_PAD: f32 = 6.0;
 const WORDS: f32 = 56.0;
 const WAVE: f32 = 78.0;
 const BUTTONS: f32 = 44.0;
@@ -28,7 +31,11 @@ const VOLUME: f32 = 28.0;
 const BELOW: f32 = WORDS + WAVE + BUTTONS + VOLUME + GAP * 4.0;
 
 fn cover_edge(app: &App) -> f32 {
-    let wide = if app.panel.is_some() { 0.33 } else { 0.42 };
+    let wide = if app.shown_panel().is_some() {
+        0.33
+    } else {
+        0.42
+    };
     (app.size.width * wide)
         .min(app.size.height - TOP - BOTTOM - BELOW - 12.0)
         .clamp(170.0, 460.0)
@@ -42,9 +49,19 @@ fn panel_width(app: &App) -> f32 {
     (app.size.width * 0.44).clamp(320.0, 640.0)
 }
 
+/// Where the panel's content is in the window.
+pub fn panel_bounds(app: &App) -> (Point, Size) {
+    let width = panel_width(app);
+    let height = app.size.height - TOP - BOTTOM - PANEL_PAD * 2.0;
+    (
+        Point::new(app.size.width - SIDE - width, TOP + PANEL_PAD),
+        Size::new(width, height),
+    )
+}
+
 /// The middle of the cover, where some of the shapes start from.
 fn cover_center(app: &App) -> Point {
-    let panel = match app.panel {
+    let panel = match app.shown_panel() {
         Some(_) => panel_width(app) + 20.0,
         None => 0.0,
     };
@@ -58,9 +75,8 @@ fn cover_center(app: &App) -> Point {
 /// The scene's name between two arrows; the name opens the whole choice.
 fn scene_switcher(app: &App) -> Element<'_, Message> {
     let scene = app.settings.scene;
-    let arrow = |glyph, by| {
-        icon_button(glyph, 14.0, theme::white(0.7)).on_press(Message::Scene(scene.step(by)))
-    };
+    let arrow =
+        |glyph, by| round_button(glyph, theme::white(0.7)).on_press(Message::Scene(scene.step(by)));
     let name =
         button(container(label(format!("{scene:?}"), 12.5, TEXT).font(theme::MEDIUM)).center(Fill))
             .width(84)
@@ -144,11 +160,13 @@ fn scene_menu(app: &App) -> Element<'_, Message> {
 pub fn view(app: &App) -> Element<'_, Message> {
     let tools = container(
         row![
-            icon_button(Icon::MicVocal, 15.0, tone(app, Panel::Lyrics))
-                .on_press(Message::ShowPanel(Panel::Lyrics)),
-            icon_button(Icon::ListMusic, 15.0, tone(app, Panel::Queue))
+            app.has_lyrics().then(|| {
+                round_button(Icon::MicVocal, tone(app, Panel::Lyrics))
+                    .on_press(Message::ShowPanel(Panel::Lyrics))
+            }),
+            round_button(Icon::ListMusic, tone(app, Panel::Queue))
                 .on_press(Message::ShowPanel(Panel::Queue)),
-            icon_button(Icon::ChevronDown, 17.0, TEXT).on_press(Message::ToggleNowPlaying),
+            round_button(Icon::ChevronDown, TEXT).on_press(Message::ToggleNowPlaying),
         ]
         .spacing(2)
         .align_y(Alignment::Center),
@@ -161,11 +179,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     ];
 
     let mut body = row![container(song(app)).center(Fill)];
-    if let Some(panel) = app.panel {
+    if let Some(panel) = app.shown_panel() {
         let content = match panel {
             Panel::Lyrics => lyrics_view(app),
-            Panel::Queue => container(queue_view(app))
-                .padding(20)
+            Panel::Queue => container(queue::view(app, true))
+                .padding(iced::Padding::ZERO.vertical(PANEL_PAD))
                 .height(Fill)
                 .style(|_| theme::filled(theme::black(0.34), 16.0))
                 .into(),
@@ -192,7 +210,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 }
 
 fn tone(app: &App, panel: Panel) -> Color {
-    if app.panel == Some(panel) {
+    if app.shown_panel() == Some(panel) {
         TEXT
     } else {
         theme::white(0.5)
@@ -214,7 +232,11 @@ pub fn tones(app: &App) -> [Color; 3] {
 fn backdrop(app: &App) -> Element<'_, Message> {
     let colors = tones(app);
     let base = theme::blend(colors[0], Color::BLACK, 0.5);
-    let shade = if app.panel.is_some() { 0.4 } else { 0.16 };
+    let shade = if app.shown_panel().is_some() {
+        0.4
+    } else {
+        0.16
+    };
     stack![
         // Also what shows when there is no graphics card for the shapes.
         container(iced::widget::space())
@@ -290,14 +312,8 @@ fn song(app: &App) -> Element<'_, Message> {
     let below = column![
         row![
             column![
-                container(
-                    strong(track.title.as_str(), 24.0).wrapping(iced::widget::text::Wrapping::None)
-                )
-                .width(Fill)
-                .clip(true),
-                container(label(state, 15.0, theme::white(0.72)))
-                    .width(Fill)
-                    .clip(true),
+                running(track.title.clone(), 24.0, TEXT, theme::BOLD),
+                line(state, 15.0, theme::white(0.72)),
             ]
             .spacing(5),
             rows::heart(app, track, 19.0),
@@ -369,10 +385,7 @@ fn lyrics_view(app: &App) -> Element<'_, Message> {
                 .padding(sides(30.0, 10.0)),
         )
         .into(),
-        Lyrics::Loading => message("Looking for lyrics…"),
-        Lyrics::Missing => message("No lyrics found for this track"),
-        Lyrics::Failed => message("Lyrics can't be loaded right now"),
-        Lyrics::Off => message("Lyrics are off in Settings"),
+        _ => message("Looking for lyrics…"),
     }
 }
 
@@ -409,62 +422,4 @@ fn synced<'a>(app: &'a App, lines: &'a [Line]) -> Element<'a, Message> {
         .height(Fill)
         .clip(true)
         .into()
-}
-
-fn queue_view(app: &App) -> Element<'_, Message> {
-    let queue = &app.player.queue;
-    let rows: Vec<_> = queue
-        .upcoming()
-        .take(100)
-        .map(|(place, track)| {
-            rows::track_row(
-                app,
-                track,
-                Message::Jump(place),
-                Popup::Track(track.clone(), None),
-            )
-        })
-        .collect();
-    let empty = rows.is_empty().then(|| {
-        label(
-            "Nothing queued. Similar tracks follow when the queue ends.",
-            13.0,
-            MUTED,
-        )
-    });
-    column![
-        strong("Up next", 18.0),
-        empty,
-        scrolled(
-            Column::with_children(rows)
-                .spacing(1)
-                .padding(iced::Padding {
-                    right: 14.0,
-                    ..iced::Padding::ZERO
-                })
-        )
-    ]
-    .spacing(14)
-    .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn long_lines_get_taller_rows() {
-        let line = |text: &str| Line {
-            at: 0.0,
-            text: text.into(),
-        };
-        let short = row_height(&line("hey"), 400.0);
-        assert_eq!(short, row_height(&line(""), 400.0));
-        assert!(
-            row_height(
-                &line("a line that is clearly much longer than the panel is wide"),
-                400.0
-            ) > short
-        );
-    }
 }

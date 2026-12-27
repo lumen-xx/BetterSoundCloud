@@ -394,3 +394,29 @@ async fn relay_audio_arrives_whole_and_reports_refusals() {
     let refused = relay.audio("soundcloud:tracks:8", |_| ()).await;
     assert_eq!(refused, Err(Error::Status(403)));
 }
+
+#[tokio::test]
+async fn relay_tells_what_has_not_reached_soundcloud() {
+    let (base, _) = serve(|request, _| match request.line.as_str() {
+        "GET /me/sync" => json(json!({
+            "pendingCount": 2, "failedCount": 3, "deadCount": 1,
+            "retryInSec": null, "needsRelogin": true, "actions": []
+        })),
+        "POST /me/sync/retry" => json(json!({})),
+        _ => (404, Vec::new()),
+    })
+    .await;
+    let (relay, _) = relay(&base, Some("s"));
+    let sync = relay.sync().await.unwrap();
+    assert!(sync.needs_relogin);
+    assert_eq!((sync.waiting(), sync.stuck()), (5, 3));
+    relay.sync_again().await.unwrap();
+}
+
+#[test]
+fn albums_are_told_from_playlists() {
+    let playlist = |value| serde_json::from_value::<model::Playlist>(value).unwrap();
+    assert!(playlist(json!({"set_type": "ALBUM"})).is_album());
+    assert!(playlist(json!({"playlist_type": "ep", "set_type": null})).is_album());
+    assert!(!playlist(json!({"playlist_type": "", "title": "album"})).is_album());
+}

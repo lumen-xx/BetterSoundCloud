@@ -11,6 +11,7 @@ use iced::{
 use lucide_icons::Icon;
 
 use crate::store::Accent;
+use crate::widgets::fitted::shortened;
 
 pub const FONT: Font = if cfg!(target_os = "macos") {
     Font::with_name("Helvetica Neue")
@@ -138,15 +139,14 @@ pub fn strong<'a>(content: impl text::IntoFragment<'a>, size: f32) -> Text<'a> {
     text(content).size(size).color(TEXT).font(BOLD)
 }
 
-/// One line that ends at its container's edge.
+/// One line that ends in "…" when it is too long.
 pub fn line<'a>(
     content: impl text::IntoFragment<'a>,
     size: f32,
     color: Color,
 ) -> Container<'a, crate::app::Message> {
-    container(label(content, size, color).wrapping(text::Wrapping::None))
-        .width(Length::Fill)
-        .clip(true)
+    let content = content.into_fragment().into_owned();
+    container(shortened(content, size, color, FONT)).width(Length::Fill)
 }
 
 pub fn icon<'a>(icon: Icon, size: f32, color: Color) -> Text<'a> {
@@ -166,6 +166,11 @@ pub fn icon_button<'a, M: Clone + 'a>(glyph: Icon, size: f32, color: Color) -> B
         .height(size + 14.0)
         .padding(0)
         .style(|_, status| ghost(status, 8.0))
+}
+
+/// For round bars, whose ends it follows.
+pub fn round_button<'a, M: Clone + 'a>(glyph: Icon, color: Color) -> Button<'a, M> {
+    icon_button(glyph, 15.0, color).style(|_, status| ghost(status, 100.0))
 }
 
 pub fn ghost(status: button::Status, radius: f32) -> button::Style {

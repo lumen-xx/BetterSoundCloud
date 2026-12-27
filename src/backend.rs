@@ -1,6 +1,6 @@
 //! Where music comes from: the user's SoundCloud account, or the demo.
 
-use crate::api::model::{Page, Playlist, Track, User};
+use crate::api::model::{Page, Playlist, Track, User, Waiting};
 use crate::api::relay::Relay;
 use crate::api::{Audio, Client, Error};
 use crate::demo;
@@ -21,6 +21,7 @@ fn single<T>(collection: Vec<T>) -> Page<T> {
     Page {
         collection,
         next_href: None,
+        refreshing: false,
     }
 }
 
@@ -131,6 +132,26 @@ impl Backend {
             Self::Relay(relay) => relay.search(&query).await,
             live => live.client()?.search(&query).await,
         }
+    }
+
+    pub async fn search_playlists(self, query: String) -> Result<Vec<Playlist>, Error> {
+        match self {
+            Self::Demo => Ok(demo::albums()),
+            Self::Relay(relay) => relay.search_playlists(&query).await,
+            live => live.client()?.search_playlists(&query).await,
+        }
+    }
+
+    /// Changes that haven't reached SoundCloud yet. Without a server in between, there are none.
+    pub async fn sync(self, again: bool) -> Result<Waiting, Error> {
+        let Self::Relay(relay) = self else {
+            return Ok(Waiting::default());
+        };
+        if again {
+            relay.sync_again().await?;
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        }
+        relay.sync().await
     }
 
     pub async fn set_liked(self, urn: String, liked: bool) -> Result<(), Error> {

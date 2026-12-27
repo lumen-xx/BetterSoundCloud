@@ -1,14 +1,19 @@
 use iced::widget::{button, column, container, hover, row, space, stack};
-use iced::{Alignment, Color, Element, Fill};
+use iced::{Alignment, Color, Element, Fill, Size, Vector};
 use lucide_icons::Icon;
 
 use super::rows;
-use crate::app::{App, Message, Panel};
+use crate::app::{App, Message};
 use crate::player::Phase;
 use crate::queue::Repeat;
 use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, line, sides};
 use crate::widgets::controls;
+use crate::widgets::fitted::running;
+use crate::widgets::frost::Frost;
+use crate::widgets::motion::motion;
 use crate::widgets::waveform::Waveform;
+
+pub const HEIGHT: f32 = 46.0;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let track = app.player.queue.current();
@@ -37,7 +42,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     row![
                         stack![rows::cover(app, track.artwork(), edge, 4.0), shine],
                         column![
-                            line(track.title.as_str(), 12.5, title),
+                            running(track.title.clone(), 12.5, title, theme::FONT),
                             line(artist.clone(), 11.0, name)
                         ]
                         .spacing(1),
@@ -46,7 +51,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     .align_y(Alignment::Center),
                 )
                 .width(Fill)
-                .style(|_| theme::filled(theme::BAR, 0.0))
             };
             row![
                 // Lights up the cover and the text, without a background.
@@ -69,15 +73,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .into(),
     };
 
+    let queue = if app.queue_side.value() {
+        super::accent(app)
+    } else {
+        MUTED
+    };
     let side = row![
-        icon_button(Icon::ListMusic, 14.0, MUTED)
-            .on_press_maybe(track.map(|_| Message::ShowPanel(Panel::Queue))),
+        icon_button(Icon::ListMusic, 14.0, queue).on_press(Message::ToggleQueue),
         volume(app, (app.size.width * 0.1).clamp(80.0, 130.0)),
     ]
-    .spacing(0)
+    .spacing(8)
     .align_y(Alignment::Center);
 
-    container(
+    let content = container(
         row![
             controls(app, 12.5),
             container(song).width((app.size.width * 0.145).clamp(130.0, 190.0)),
@@ -89,37 +97,44 @@ pub fn view(app: &App) -> Element<'_, Message> {
     )
     .padding(sides(0.0, 10.0))
     .width(Fill)
-    .center_y(46)
-    .style(|_| {
-        let mut style = theme::filled(theme::BAR, 0.0);
-        style.border.radius = iced::border::bottom(11.0);
-        style
-    })
-    .into()
+    .center_y(HEIGHT);
+    let glass = Frost::bar(theme::BAR, 0.84, iced::border::bottom(11.0));
+    stack![glass, content].height(HEIGHT).into()
+}
+
+/// The time under the mouse, above the bar.
+pub fn peek(app: &App) -> Option<Element<'_, Message>> {
+    const SIZE: Size = Size::new(48.0, 25.0);
+    let peek = app.peek.filter(|_| !app.open.value())?;
+    let wave = peek.wave;
+    let along = (peek.at / app.player.duration.max(0.001)).clamp(0.0, 1.0) as f32;
+    let bar = wave.center_y() - HEIGHT / 2.0;
+    let time = container(label(rows::time(peek.at), 11.5, TEXT).font(theme::MEDIUM))
+        .center(Fill)
+        .style(|_| {
+            let mut style = theme::filled(Color::TRANSPARENT, 7.0);
+            style.border = theme::border(1.0, theme::white(0.1), 7.0);
+            style
+        });
+    let bubble = stack![Frost::bubble(theme::BAR, 0.55, 7.0.into()), time]
+        .width(SIZE.width)
+        .height(SIZE.height);
+    let left = wave.x + wave.width * along - SIZE.width / 2.0;
+    let bubble = motion(bubble).offset(Vector::new(left, bar - 7.0 - SIZE.height));
+    Some(bubble.into())
 }
 
 pub fn volume(app: &App, width: f32) -> Element<'_, Message> {
-    let glyph = match app.settings.volume {
-        0.0 => Icon::VolumeX,
-        volume if volume < 0.5 => Icon::Volume1,
-        _ => Icon::Volume2,
-    };
-    row![
-        icon_button(glyph, 15.0, MUTED).on_press(Message::Mute),
-        controls::slider(
-            0.0..=1.0,
-            app.settings.volume,
-            0.01,
-            false,
-            theme::with_alpha(super::accent(app), 0.9),
-            width,
-            Message::Volume,
-            Some(Message::VolumeEnd),
-        ),
-    ]
-    .spacing(3)
-    .align_y(Alignment::Center)
-    .into()
+    controls::slider(
+        0.0..=1.0,
+        app.settings.volume,
+        0.01,
+        false,
+        theme::with_alpha(super::accent(app), 0.9),
+        width,
+        Message::Volume,
+        Some(Message::VolumeEnd),
+    )
 }
 
 pub fn controls(app: &App, size: f32) -> Element<'_, Message> {
@@ -174,6 +189,7 @@ pub fn waveform(app: &App, color: Color, detailed: bool, height: f32) -> Element
         detailed,
         drag: Box::new(Message::SeekDrag),
         release: Message::SeekEnd,
+        peek: (!detailed).then(|| Box::new(Message::Peek) as _),
     }
     .view(height)
 }

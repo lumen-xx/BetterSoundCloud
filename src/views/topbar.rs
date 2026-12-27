@@ -65,7 +65,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         search,
         space::horizontal(),
         // As wide as the two buttons, so the search field stays centred.
-        space::horizontal().width(60),
+        container(icon_button(Icon::RefreshCw, 14.0, MUTED).on_press(Message::Reload))
+            .align_right(64),
     ]
     .spacing(4)
     .align_y(Alignment::Center);

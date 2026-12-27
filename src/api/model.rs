@@ -153,6 +153,48 @@ pub struct Playlist {
     pub permalink_url: String,
     #[serde(deserialize_with = "nullable")]
     pub user: User,
+    #[serde(deserialize_with = "nullable")]
+    pub set_type: String,
+    #[serde(deserialize_with = "nullable")]
+    pub playlist_type: String,
+}
+
+impl Playlist {
+    /// Albums, EPs and singles are playlists of a certain type.
+    pub fn is_album(&self) -> bool {
+        [&self.set_type, &self.playlist_type].iter().any(|kind| {
+            ["album", "ep", "single", "compilation"].contains(&kind.to_lowercase().as_str())
+        })
+    }
+}
+
+/// What the server still has to pass on to SoundCloud. It takes likes and playlist changes at
+/// once, but sends them later.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Waiting {
+    #[serde(alias = "pendingCount", deserialize_with = "nullable")]
+    pub pending_count: u32,
+    #[serde(alias = "delayedCount", deserialize_with = "nullable")]
+    pub delayed_count: u32,
+    #[serde(alias = "failedCount", deserialize_with = "nullable")]
+    pub failed_count: u32,
+    #[serde(alias = "deadCount", deserialize_with = "nullable")]
+    pub dead_count: u32,
+    #[serde(alias = "retryInSec", deserialize_with = "nullable")]
+    pub retry_in_sec: u32,
+    #[serde(alias = "needsRelogin", deserialize_with = "nullable")]
+    pub needs_relogin: bool,
+}
+
+impl Waiting {
+    pub fn waiting(&self) -> u32 {
+        self.pending_count.max(self.delayed_count) + self.stuck()
+    }
+
+    pub fn stuck(&self) -> u32 {
+        self.failed_count.max(self.dead_count)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -161,6 +203,9 @@ pub struct Page<T> {
     pub collection: Vec<T>,
     #[serde(default)]
     pub next_href: Option<String>,
+    /// The server is looking for changes on SoundCloud, so asking again soon is worth it.
+    #[serde(skip)]
+    pub refreshing: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
