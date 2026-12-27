@@ -135,6 +135,52 @@ impl Track {
     }
 }
 
+/// What only the page about a song shows.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Details {
+    #[serde(deserialize_with = "maybe_text")]
+    pub description: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub created_at: String,
+    pub comment_count: Option<u64>,
+    /// The likes have one name in SoundCloud's API and another on some servers.
+    pub favoritings_count: Option<u64>,
+    pub likes_count: Option<u64>,
+    pub reposts_count: Option<u64>,
+}
+
+impl Details {
+    pub fn likes(&self) -> Option<u64> {
+        self.favoritings_count.or(self.likes_count)
+    }
+}
+
+/// Milliseconds, which SoundCloud sends as a number or as text.
+fn moment<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| match value {
+        serde_json::Value::String(text) => text.parse().ok(),
+        value => value.as_u64(),
+    }))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Comment {
+    #[serde(deserialize_with = "nullable")]
+    pub urn: String,
+    #[serde(deserialize_with = "text")]
+    pub body: String,
+    #[serde(deserialize_with = "nullable")]
+    pub created_at: String,
+    /// The moment in the song it is about.
+    #[serde(deserialize_with = "moment")]
+    pub timestamp: Option<u64>,
+    #[serde(deserialize_with = "nullable")]
+    pub user: User,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Playlist {

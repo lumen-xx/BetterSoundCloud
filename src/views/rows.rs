@@ -8,7 +8,7 @@ use lucide_icons::Icon;
 
 use super::ROW;
 use crate::api::model::{Access, Playlist, Track};
-use crate::app::{App, List, Message, Popup};
+use crate::app::{App, List, Message, Page, Popup};
 use crate::art::Size;
 use crate::player::Phase;
 use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, line, scrolled, sides};
@@ -68,15 +68,26 @@ fn playable<'a>(
     edge: f32,
     radius: f32,
     current: bool,
+    play: Option<Message>,
 ) -> Element<'a, Message> {
     let picture = cover(app, url, edge, radius);
     let shade = move |alpha| move |_: &iced::Theme| theme::filled(theme::black(alpha), radius);
-    if current {
+    let content: Element<'_, Message> = if current {
         let moving = app.player.phase == Phase::Playing;
         let bars = dancing(moving, (edge * 0.5).min(54.0));
-        return stack![picture, container(bars).center(edge).style(shade(0.55))].into();
+        stack![picture, container(bars).center(edge).style(shade(0.55))].into()
+    } else {
+        stack![picture, play_overlay(edge, radius)].into()
+    };
+    // The cover plays the song; what is around it opens its page.
+    match play {
+        Some(play) => button(content)
+            .on_press(play)
+            .padding(0)
+            .style(|_, _| button::Style::default())
+            .into(),
+        None => content,
     }
-    stack![picture, play_overlay(edge, radius)].into()
 }
 
 pub fn heart<'a>(app: &App, track: &Track, size: f32) -> Option<Element<'a, Message>> {
@@ -111,7 +122,7 @@ pub fn plain_button<'a>(text: &'a str, message: Message) -> Element<'a, Message>
         .into()
 }
 
-/// The songs of a list; clicking one plays the list from there.
+/// The songs of a list; a click on a cover plays the list from there.
 pub fn tracks<'a>(app: &'a App, list: List, within: Option<&'a Playlist>) -> Element<'a, Message> {
     let songs = app.list(&list);
     let near = app.rows_near(songs.len());
@@ -150,7 +161,7 @@ pub fn track_row<'a>(
     let beside = super::queue::openness(app) * super::queue::WIDTH;
     let roomy = app.size.width - beside > 840.0;
     let content = row![
-        playable(app, track.artwork(), 44.0, 4.0, current),
+        playable(app, track.artwork(), 44.0, 4.0, current, Some(play.clone())),
         column![
             line(track.title.as_str(), 13.5, color),
             line(track.artist(), 12.0, MUTED)
@@ -172,19 +183,36 @@ pub fn track_row<'a>(
     ]
     .spacing(12)
     .align_y(Alignment::Center);
+    let chosen = app.menu_is_for(track, false);
     let row = button(content)
-        .on_press(play)
+        .on_press(open(track, play))
         .padding(sides(6.0, 8.0))
         .width(Fill)
         .style(move |_, status| {
-            let mut style = theme::ghost(status, 8.0);
-            if current {
+            let mut style = theme::ghost(kept(chosen, status), 8.0);
+            if current && !chosen {
                 style.background = Some(theme::white(0.06).into());
             }
             style
         });
     let row = mouse_area(row).on_right_press(Message::Popup(menu));
     to_queue(row, track)
+}
+
+/// A song stays lit while its menu is open.
+pub fn kept(chosen: bool, status: button::Status) -> button::Status {
+    match chosen {
+        true => button::Status::Hovered,
+        false => status,
+    }
+}
+
+/// What a click beside the cover does. Files on this computer have no page, so they play.
+fn open(track: &Track, play: Message) -> Message {
+    match track.is_local() {
+        true => play,
+        false => Message::OpenSong(track.clone()),
+    }
 }
 
 /// Lets a song be dragged into the queue.
@@ -206,18 +234,31 @@ pub fn with_menu<'a>(
         .into()
 }
 
+/// How a cover with a title is marked.
+#[derive(Default)]
+struct Marks {
+    current: bool,
+    /// Its menu is open.
+    chosen: bool,
+}
+
 /// A cover with a title below.
 fn card<'a>(
     app: &'a App,
     url: Option<&'a str>,
     title: &'a str,
     detail: String,
-    current: bool,
+    marks: Marks,
+    play: Option<Message>,
     message: Message,
 ) -> Element<'a, Message> {
-    let color = if current { super::accent(app) } else { TEXT };
+    let color = if marks.current {
+        super::accent(app)
+    } else {
+        TEXT
+    };
     let content = column![
-        playable(app, url, TILE, 6.0, current),
+        playable(app, url, TILE, 6.0, marks.current, play),
         column![
             shortened(title.to_owned(), 13.5, color, theme::BOLD),
             line(detail, 12.5, MUTED),
@@ -229,14 +270,29 @@ fn card<'a>(
     button(content)
         .on_press(message)
         .padding(8)
-        .style(|_, _| button::Style::default())
+        .style(move |_, _| match marks.chosen {
+            true => theme::ghost(button::Status::Hovered, 10.0),
+            false => button::Style::default(),
+        })
         .into()
 }
 
 pub fn tile<'a>(app: &'a App, track: &'a Track, play: Message) -> Element<'a, Message> {
     let current = app.player.phase != Phase::Idle && app.player.is_current(&track.urn);
     let artist = track.artist().to_owned();
-    let card = card(app, track.artwork(), &track.title, artist, current, play);
+    let marks = Marks {
+        current,
+        chosen: app.menu_is_for(track, false),
+    };
+    let card = card(
+        app,
+        track.artwork(),
+        &track.title,
+        artist,
+        marks,
+        Some(play.clone()),
+        open(track, play),
+    );
     to_queue(with_menu(card, track), track)
 }
 
@@ -246,8 +302,9 @@ pub fn playlist_tile<'a>(app: &'a App, playlist: &'a Playlist) -> Element<'a, Me
         playlist.artwork_url.as_deref(),
         &playlist.title,
         count(playlist.track_count, "track"),
-        false,
-        Message::Go(crate::app::Page::Playlist(playlist.urn.clone())),
+        Marks::default(),
+        None,
+        Message::Go(Page::Playlist(playlist.urn.clone())),
     )
 }
 
@@ -258,8 +315,9 @@ pub fn found_tile<'a>(app: &'a App, playlist: &'a Playlist) -> Element<'a, Messa
         playlist.artwork_url.as_deref(),
         &playlist.title,
         playlist.user.username.clone(),
-        false,
-        Message::Go(crate::app::Page::Playlist(playlist.urn.clone())),
+        Marks::default(),
+        None,
+        Message::Go(Page::Playlist(playlist.urn.clone())),
     )
 }
 
@@ -354,6 +412,10 @@ pub fn track_menu<'a>(
     )];
     if track.is_local() {
         return menu.into();
+    }
+    if app.page != Page::Song(track.urn.clone()) {
+        let open = Message::OpenSong(track.clone());
+        menu = menu.push(item(Icon::Info, "Info and comments", open));
     }
     if app.user().is_some() {
         let liked = app.liked.contains(&track.urn);

@@ -21,6 +21,8 @@ A minimal desktop player for SoundCloud, written entirely in Rust with [iced](ht
 - **Backgrounds** for the whole app: Glow, Paper, Silk, Contour, Waves, Dots or Plain, in your accent colour or the colours of the song.
 - **Shuffle covers all your likes**, not just the ones already on screen, and long lists load as you scroll.
 - **Queue** beside every page: drag songs in, drag them into another order, or take them out. The next songs load ahead of time.
+- **A page for every song**: its numbers, the artist's text, similar songs and the comments. Click a cover to play, or the title to open the page.
+- **Shuffle** any section on Discover.
 - **Search** for songs, playlists and albums.
 - **Sync you can check**: Settings shows whether your likes and playlist changes have reached SoundCloud.
 - Right-click any song, or use its three dots, to play it next, like it or add it to a playlist.
@@ -36,6 +38,7 @@ A minimal desktop player for SoundCloud, written entirely in Rust with [iced](ht
 | ![Search](docs/images/search.png) | ![Queue](docs/images/queue.png) |
 | ![The queue beside your likes](docs/images/queue-side.png) | ![Backgrounds to choose from](docs/images/settings.png) |
 | ![Paper background with an orange accent](docs/images/page-paper.png) | ![Albums in the search](docs/images/albums.png) |
+| ![A song with its comments](docs/images/song.png) | |
 
 ## Install
 

@@ -11,7 +11,7 @@ use iced::widget::{Id, operation};
 use iced::{Size, Subscription, Task, event, window};
 
 use crate::api::auth::Credentials;
-use crate::api::model::Waiting;
+use crate::api::model::{Comment, Details, Waiting};
 use crate::api::model::{Page as Batch, Playlist, Track, User};
 use crate::api::relay::Relay;
 use crate::api::{self, Audio, Client, Error};
@@ -23,6 +23,7 @@ use crate::player::{Phase, Player, Signal};
 use crate::store::{self, Accent, Backdrop, Equalizer, Scene, Secrets, Settings};
 use crate::theme;
 use crate::updater::{self, Update};
+use crate::widgets::rail::Reach;
 use crate::widgets::waveform::Peaks;
 use crate::widgets::waveform::Peek;
 use crate::{demo, local};
@@ -59,6 +60,7 @@ pub enum Page {
     Recent,
     Downloads,
     Playlist(String),
+    Song(String),
     Search,
     Profile,
     Settings,
@@ -132,6 +134,26 @@ pub enum List {
     Mine,
     Playlist(String),
     Shelf(usize),
+    /// A song that was opened, and the ones like it.
+    Song(String),
+}
+
+/// What the page about a song shows.
+#[derive(Debug, Clone)]
+pub struct Song {
+    /// The song itself, then similar ones: played from here, the music goes on with those.
+    pub list: Vec<Track>,
+    pub details: Remote<Details>,
+    pub comments: Remote<Vec<Comment>>,
+    pub comments_next: Option<String>,
+    /// The whole text of the artist is shown.
+    pub unfolded: bool,
+}
+
+impl Song {
+    pub fn track(&self) -> &Track {
+        &self.list[0]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +198,16 @@ pub enum Message {
     /// The song menu shows the playlists to add to.
     MenuPlaylists(bool),
     /// The next songs beside the pages.
+    /// Opens the page about a song.
+    OpenSong(Track),
+    SongInfo(String, Result<(Track, Details), Error>),
+    SongSimilar(String, Result<Vec<Track>, Error>),
+    Comments(String, Result<Batch<Comment>, Error>),
+    MoreComments,
+    CommentsMore(String, Result<Batch<Comment>, Error>),
+    UnfoldAbout,
+    /// Moves to a moment of the playing song, in seconds.
+    JumpTo(f64),
     ToggleQueue,
     /// Fetches everything from SoundCloud again.
     Reload,
@@ -222,7 +254,9 @@ pub enum Message {
 
     Likes(Result<Batch<Track>, Error>),
     MoreLikes,
-    Scrolled(f32),
+    Scrolled(Reach),
+    /// Moves the page to an offset, from its scrollbar.
+    ScrollTo(f32),
     LikesMore(Result<Batch<Track>, Error>),
     Playlists(Result<Vec<Playlist>, Error>),
     PlaylistTracks(String, Result<Vec<Track>, Error>),
@@ -338,6 +372,8 @@ pub struct App {
     pub found: Remote<Vec<Playlist>>,
     /// Playlists of others that were found.
     known: HashMap<String, Playlist>,
+    pub songs: HashMap<String, Song>,
+    loading_comments: bool,
     pub pop: Animation<bool>,
     /// A shelf being scrolled, and how far it still has to go.
     glide: Option<(usize, f32)>,
@@ -367,7 +403,7 @@ pub struct App {
     /// The list the queue was made from.
     playing_from: Option<List>,
     /// How far the page is scrolled.
-    pub offset: f32,
+    pub reach: Reach,
 
     pub player: Player,
     failures: u32,
@@ -464,6 +500,8 @@ impl App {
             find: Find::default(),
             found: Remote::Idle,
             known: HashMap::new(),
+            songs: HashMap::new(),
+            loading_comments: false,
             pop: motion(true, 260),
             glide: None,
             scene_menu: false,
@@ -506,7 +544,7 @@ impl App {
             more_failed: false,
             all_likes: false,
             playing_from: None,
-            offset: 0.0,
+            reach: Reach::default(),
             failures: 0,
             dragging: None,
             muted: None,
@@ -613,6 +651,7 @@ impl App {
                 .get(*index)
                 .and_then(|shelf| shelf.tracks.ready())
                 .map(Vec::as_slice),
+            List::Song(urn) => self.songs.get(urn).map(|song| song.list.as_slice()),
         }
         .unwrap_or_default()
     }
@@ -676,7 +715,7 @@ impl App {
     }
 
     fn scroll_up(&mut self) -> Task<Message> {
-        self.offset = 0.0;
+        self.reach.offset = 0.0;
         self.more_failed = false;
         operation::scroll_to(
             Id::new(crate::views::PAGE),
@@ -703,6 +742,14 @@ impl App {
         }
     }
 
+    /// Whether the open menu belongs to this song. Of the same song in the queue and on the page,
+    /// only the one that was clicked counts.
+    pub fn menu_is_for(&self, track: &Track, in_queue: bool) -> bool {
+        let clicked = |list: iced::Rectangle| list.contains(self.menu_at);
+        matches!(&self.popup, Some(Popup::Track(of, _)) if of.urn == track.urn)
+            && crate::views::queue::list_bounds(self).is_some_and(clicked) == in_queue
+    }
+
     pub fn queue_offset(&self) -> f32 {
         self.queue_offsets[usize::from(self.open.value())]
     }
@@ -722,7 +769,7 @@ impl App {
         const AROUND: usize = 14;
         const HEADER: f32 = 200.0;
         let shown = (self.size.height / crate::views::ROW).ceil() as usize + 2 * AROUND;
-        let first = ((self.offset - HEADER).max(0.0) / crate::views::ROW) as usize;
+        let first = ((self.reach.offset - HEADER).max(0.0) / crate::views::ROW) as usize;
         let first = first
             .saturating_sub(AROUND)
             .min(count.saturating_sub(shown));
@@ -737,7 +784,7 @@ impl App {
             Page::Downloads => List::Downloads,
             Page::Profile => List::Mine,
             Page::Playlist(urn) => List::Playlist(urn.clone()),
-            Page::Discover | Page::Library | Page::Playlists | Page::Settings => {
+            Page::Discover | Page::Library | Page::Playlists | Page::Song(_) | Page::Settings => {
                 return Task::none();
             }
         };
@@ -787,6 +834,12 @@ impl App {
                 Message::Mine,
             ));
         }
+        if let Page::Song(urn) = &page
+            && let Some(song) = self.songs.get(urn)
+            && song.comments.needs_load()
+        {
+            tasks.push(self.load_song(urn.clone()));
+        }
         if let Page::Playlist(urn) = page {
             let tracks = self.playlist_tracks.get(&urn);
             if tracks.is_none_or(Remote::needs_load) {
@@ -835,6 +888,42 @@ impl App {
     fn load_recent(&mut self) -> Task<Message> {
         self.recent = Remote::Loading;
         Task::perform(self.backend.clone().recent(), Message::Recent)
+    }
+
+    fn load_song(&mut self, urn: String) -> Task<Message> {
+        let Some(song) = self.songs.get_mut(&urn) else {
+            return Task::none();
+        };
+        song.comments = Remote::Loading;
+        song.comments_next = None;
+        if song.details.needs_load() {
+            song.details = Remote::Loading;
+        }
+        self.loading_comments = false;
+        let art = song.track().artwork().map(str::to_owned);
+        let backend = || self.backend.clone();
+        let (info, similar, comments) = (urn.clone(), urn.clone(), urn.clone());
+        let load = [
+            Task::perform(backend().song(urn.clone()), move |result| {
+                Message::SongInfo(info.clone(), result)
+            }),
+            Task::perform(backend().related(urn.clone()), move |result| {
+                Message::SongSimilar(similar.clone(), result)
+            }),
+            Task::perform(backend().comments(urn), move |result| {
+                Message::Comments(comments.clone(), result)
+            }),
+        ];
+        let art = self.artwork([art], art::Size::Large);
+        Task::batch(load.into_iter().chain([art]))
+    }
+
+    fn faces(&mut self, comments: &[Comment]) -> Task<Message> {
+        let faces: Vec<_> = comments
+            .iter()
+            .map(|comment| comment.user.avatar_url.clone())
+            .collect();
+        self.artwork(faces, art::Size::Small)
     }
 
     fn load_playlist(&mut self, urn: String) -> Task<Message> {
@@ -1248,6 +1337,7 @@ impl App {
         self.sync_due = None;
         self.found = Remote::Idle;
         self.known.clear();
+        self.songs.clear();
         self.playlists = Remote::Idle;
         self.playlist_tracks.clear();
         self.recent = Remote::Idle;
@@ -1604,10 +1694,24 @@ impl App {
                     false => covers,
                 };
             }
-            Message::Scrolled(offset) => {
+            Message::ScrollTo(offset) => {
+                let reach = Reach {
+                    offset,
+                    ..self.reach
+                };
+                let to = AbsoluteOffset {
+                    x: None,
+                    y: Some(offset),
+                };
+                return Task::batch([
+                    operation::scroll_to(Id::new(crate::views::PAGE), to),
+                    self.update(Message::Scrolled(reach)),
+                ]);
+            }
+            Message::Scrolled(reach) => {
                 let count = usize::MAX / 2;
                 let before = self.rows_near(count);
-                self.offset = offset;
+                self.reach = reach;
                 if self.rows_near(count) != before {
                     return self.covers_near();
                 }
@@ -1676,6 +1780,108 @@ impl App {
                     return self.artwork(urls, art::Size::Small);
                 }
             }
+            Message::OpenSong(track) => {
+                let urn = track.urn.clone();
+                self.songs.entry(urn.clone()).or_insert_with(|| Song {
+                    list: vec![track],
+                    details: Remote::Idle,
+                    comments: Remote::Idle,
+                    comments_next: None,
+                    unfolded: false,
+                });
+                return self.go(Page::Song(urn));
+            }
+            Message::SongInfo(urn, result) => {
+                if let Some(song) = self.songs.get_mut(&urn) {
+                    song.details = match result {
+                        Ok((track, details)) => {
+                            // The link and numbers in lists can be missing or old.
+                            if track.urn == urn {
+                                song.list[0] = track;
+                            }
+                            Remote::Ready(details)
+                        }
+                        Err(error) => {
+                            tracing::warn!("song: {error}");
+                            Remote::Failed(error.to_string())
+                        }
+                    };
+                }
+            }
+            Message::SongSimilar(urn, result) => {
+                let mut similar = result.unwrap_or_default();
+                similar.retain(|track| track.urn != urn);
+                if let Some(song) = self.songs.get_mut(&urn) {
+                    song.list.truncate(1);
+                    song.list.extend(similar.iter().cloned());
+                }
+                return self.covers(&similar);
+            }
+            Message::Comments(urn, result) => {
+                let Some(song) = self.songs.get_mut(&urn) else {
+                    return Task::none();
+                };
+                match result {
+                    Ok(page) => {
+                        tracing::info!(
+                            "{} comments, more: {}",
+                            page.collection.len(),
+                            page.next_href.is_some()
+                        );
+                        song.comments = Remote::Ready(page.collection.clone());
+                        song.comments_next = page.next_href;
+                        return self.faces(&page.collection);
+                    }
+                    Err(error) => song.comments = Remote::Failed(error.to_string()),
+                }
+            }
+            Message::MoreComments => {
+                if let Page::Song(urn) = &self.page
+                    && !self.loading_comments
+                    && let Some(next) = self
+                        .songs
+                        .get(urn)
+                        .and_then(|song| song.comments_next.clone())
+                {
+                    let urn = urn.clone();
+                    self.loading_comments = true;
+                    self.more_failed = false;
+                    return Task::perform(
+                        self.backend.clone().more_comments(next),
+                        move |result| Message::CommentsMore(urn.clone(), result),
+                    );
+                }
+            }
+            Message::CommentsMore(urn, result) => {
+                self.loading_comments = false;
+                match result {
+                    Ok(page) => {
+                        if let Some(song) = self.songs.get_mut(&urn)
+                            && let Remote::Ready(comments) = &mut song.comments
+                        {
+                            // New comments shift the pages, which repeats some.
+                            let known: HashSet<_> =
+                                comments.iter().map(|comment| comment.urn.clone()).collect();
+                            let new = page.collection.iter();
+                            comments.extend(new.filter(|one| !known.contains(&one.urn)).cloned());
+                            song.comments_next = page.next_href;
+                        }
+                        return self.faces(&page.collection);
+                    }
+                    Err(error) => {
+                        self.more_failed = true;
+                        self.failed(&error);
+                    }
+                }
+            }
+            Message::UnfoldAbout => {
+                if let Page::Song(urn) = &self.page
+                    && let Some(song) = self.songs.get_mut(urn)
+                {
+                    song.unfolded = !song.unfolded;
+                }
+            }
+            Message::JumpTo(seconds) => self.seek(seconds),
             Message::MoreLikes => {
                 if let Some(next) = self.likes_next.clone().filter(|_| !self.loading_likes) {
                     self.loading_likes = true;
@@ -1830,6 +2036,7 @@ impl App {
                         Task::batch([self.load_likes(), self.load_playlists(), self.load_recent()])
                     }
                     Page::Playlist(urn) => self.load_playlist(urn),
+                    Page::Song(urn) => self.load_song(urn),
                     Page::Profile | Page::Settings => {
                         Task::perform(self.backend.clone().me(), Message::Me)
                     }

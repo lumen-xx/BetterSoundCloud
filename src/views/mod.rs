@@ -6,9 +6,12 @@ mod player_bar;
 pub mod queue;
 mod rows;
 mod sidebar;
+mod song;
 mod topbar;
 
-use iced::widget::{column, container, image, mouse_area, opaque, row, space, stack, text_input};
+use iced::widget::{
+    column, container, image, mouse_area, opaque, row, scrollable, space, stack, text_input,
+};
 use iced::{Alignment, ContentFit, Element, Fill, Vector};
 use lucide_icons::Icon;
 
@@ -19,6 +22,7 @@ use crate::widgets::backdrop::Scenery;
 use crate::widgets::controls::presses;
 use crate::widgets::drag::dragging;
 use crate::widgets::motion::motion;
+use crate::widgets::rail::{Reach, rail};
 
 pub use pages::shelf_id;
 pub use rows::time;
@@ -290,16 +294,34 @@ pub fn notice<'a>(glyph: Icon, title: &'a str, detail: &'a str) -> Element<'a, M
     .into()
 }
 
-pub fn padded<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    scrolled(container(content).padding(iced::Padding {
+pub fn padded<'a>(app: &App, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    const PAD: f32 = 30.0;
+    let content = container(content).padding(iced::Padding {
         top: 28.0,
-        right: 30.0,
-        bottom: 30.0 + player_bar::HEIGHT,
-        left: 30.0,
-    }))
-    .id(iced::widget::Id::new(PAGE))
-    .on_scroll(|viewport| Message::Scrolled(viewport.absolute_offset().y))
-    .into()
+        bottom: PAD + player_bar::HEIGHT,
+        left: PAD,
+        right: PAD,
+    });
+    let hidden = scrollable::Scrollbar::new().width(0).scroller_width(0);
+    let page = scrolled(content)
+        .direction(scrollable::Direction::Vertical(hidden))
+        .id(iced::widget::Id::new(PAGE))
+        .on_scroll(|view| {
+            Message::Scrolled(Reach {
+                offset: view.absolute_offset().y,
+                content: view.content_bounds().height,
+                view: view.bounds().height,
+            })
+        });
+    // The songs go on below the player bar, but the scrollbar has to end above it.
+    let rail = container(rail(app.reach, Message::ScrollTo))
+        .align_right(Fill)
+        .padding(iced::Padding {
+            top: 6.0,
+            bottom: player_bar::HEIGHT + 4.0,
+            ..iced::Padding::ZERO
+        });
+    stack![page, rail].into()
 }
 
 #[cfg(test)]

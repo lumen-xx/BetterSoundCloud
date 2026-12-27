@@ -9,6 +9,7 @@ pub mod drag;
 pub mod fitted;
 pub mod frost;
 pub mod motion;
+pub mod rail;
 pub mod waveform;
 
 /// Moves `value` towards `target`, the same on slow and fast screens.

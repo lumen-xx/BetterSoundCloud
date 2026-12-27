@@ -7,7 +7,7 @@ use iced::{Task, window};
 use crate::app::{App, Find, List, Message, Page, Panel, Popup};
 use crate::store::{Accent, Backdrop, Scene};
 
-const SHOTS: [&str; 40] = [
+const SHOTS: [&str; 43] = [
     "discover",
     "likes",
     "menu",
@@ -23,6 +23,9 @@ const SHOTS: [&str; 40] = [
     "dragging",
     "albums",
     "playlists-found",
+    "song",
+    "song-comments",
+    "tile-menu",
     "accent-blue",
     "accent-orange",
     "pages-paper",
@@ -110,7 +113,21 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
             ])
         }
         "playlists-found" => app.update(Message::Find(Find::Playlists)),
-        "accent-blue" => app.update(Message::Accent(Accent::Blue)),
+        "song" => {
+            let track = crate::demo::likes()[0].clone();
+            app.update(Message::OpenSong(track))
+        }
+        "song-comments" => app.update(Message::ScrollTo(420.0)),
+        "tile-menu" => {
+            let go = app.update(Message::Go(Page::Discover));
+            drop(app.update(Message::Pressed(iced::Point::new(560.0, 270.0))));
+            let track = app.list(&List::Shelf(0))[1].clone();
+            Task::batch([go, app.update(Message::Popup(Popup::Track(track, None)))])
+        }
+        "accent-blue" => {
+            app.popup = None;
+            app.update(Message::Accent(Accent::Blue))
+        }
         "accent-orange" => Task::batch([
             app.update(Message::Accent(Accent::Orange)),
             app.update(Message::Go(Page::Likes)),

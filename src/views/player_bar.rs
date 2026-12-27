@@ -52,10 +52,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 )
                 .width(Fill)
             };
+            let below = app.size.height - super::EDGE - HEIGHT;
+            let chosen = app.menu_at.y > below && app.menu_is_for(track, false);
             row![
                 // Lights up the cover and the text, without a background.
                 rows::with_menu(
-                    button(hover(song(false), song(true)))
+                    button(hover(song(chosen), song(true)))
                         .on_press(Message::ToggleNowPlaying)
                         .padding(4)
                         .width(Fill)

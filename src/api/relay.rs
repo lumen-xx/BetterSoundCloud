@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use url::Url;
 
-use super::model::{Page, Playlist, Track, User, Waiting};
+use super::model::{Comment, Details, Page, Playlist, Track, User, Waiting};
 use super::{Audio, Error, USER_AGENT, retry_after};
 
 const API: &str = "https://api.scnative.space";
@@ -388,7 +388,7 @@ impl Relay {
         self.page("/me/likes/tracks", &[], 0, PAGE).await
     }
 
-    pub async fn more(&self, next: &str) -> Result<Page<Track>, Error> {
+    pub async fn more<T: DeserializeOwned>(&self, next: &str) -> Result<Page<T>, Error> {
         let unexpected = || Error::Unexpected("a page link".into());
         let (link, number) = next.rsplit_once('#').ok_or_else(unexpected)?;
         let (path, query) = link.split_once('?').ok_or_else(unexpected)?;
@@ -430,6 +430,16 @@ impl Relay {
         let path = format!("/tracks/{}/related", segment(urn));
         let mut value: Value = self.get(&path, &[("limit", "20")]).await?;
         Ok(entries(&mut value))
+    }
+
+    pub async fn song(&self, urn: &str) -> Result<(Track, Details), Error> {
+        let value: Value = self.get(&format!("/tracks/{}", segment(urn)), &[]).await?;
+        super::song(value)
+    }
+
+    pub async fn comments(&self, urn: &str) -> Result<Page<Comment>, Error> {
+        let path = format!("/tracks/{}/comments", segment(urn));
+        self.page(&path, &[], 0, PAGE).await
     }
 
     /// New tracks from the people the user follows.

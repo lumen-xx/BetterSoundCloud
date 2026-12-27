@@ -1,6 +1,6 @@
 //! Where music comes from: the user's SoundCloud account, or the demo.
 
-use crate::api::model::{Page, Playlist, Track, User, Waiting};
+use crate::api::model::{Comment, Details, Page, Playlist, Track, User, Waiting};
 use crate::api::relay::Relay;
 use crate::api::{Audio, Client, Error};
 use crate::demo;
@@ -97,6 +97,30 @@ impl Backend {
             Self::Demo => Ok(demo::related()),
             Self::Relay(relay) => relay.related(&urn).await,
             live => live.client()?.related(&urn).await,
+        }
+    }
+
+    pub async fn song(self, urn: String) -> Result<(Track, Details), Error> {
+        match self {
+            Self::Demo => demo::song(&urn).ok_or(Error::Status(404)),
+            Self::Relay(relay) => relay.song(&urn).await,
+            live => live.client()?.song(&urn).await,
+        }
+    }
+
+    pub async fn comments(self, urn: String) -> Result<Page<Comment>, Error> {
+        match self {
+            Self::Demo => Ok(single(demo::comments())),
+            Self::Relay(relay) => relay.comments(&urn).await,
+            live => live.client()?.comments(&urn).await,
+        }
+    }
+
+    pub async fn more_comments(self, next: String) -> Result<Page<Comment>, Error> {
+        match self {
+            Self::Demo => Ok(single(Vec::new())),
+            Self::Relay(relay) => relay.more(&next).await,
+            live => live.client()?.more(&next).await,
         }
     }
 

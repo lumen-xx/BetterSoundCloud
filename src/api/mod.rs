@@ -13,13 +13,14 @@ use std::time::Duration;
 
 use reqwest::Method;
 use reqwest::header::{ACCEPT, AUTHORIZATION, RETRY_AFTER};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use url::Url;
 
 use auth::{Credentials, REDIRECT_URI, SignIn, TokenResponse, Tokens};
-use model::{Activity, Page, Playlist, Track, User};
+use model::{Activity, Comment, Details, Page, Playlist, Track, User};
 pub use stream::Audio;
 
 pub const USER_AGENT: &str = concat!("BetterSoundCloud/", env!("CARGO_PKG_VERSION"));
@@ -341,7 +342,7 @@ impl Client {
     }
 
     /// The next page of any track list, from the previous page's `next_href`.
-    pub async fn more(&self, next_href: &str) -> Result<Page<Track>, Error> {
+    pub async fn more<T: DeserializeOwned>(&self, next_href: &str) -> Result<Page<T>, Error> {
         self.get(next_href, &[]).await
     }
 
@@ -383,6 +384,18 @@ impl Client {
             )
             .await?;
         Ok(page.collection)
+    }
+
+    pub async fn song(&self, urn: &str) -> Result<(Track, Details), Error> {
+        song(self.get(&format!("/tracks/{urn}"), &[]).await?)
+    }
+
+    pub async fn comments(&self, urn: &str) -> Result<Page<Comment>, Error> {
+        self.get(
+            &format!("/tracks/{urn}/comments"),
+            &[PAGED, ("limit", "50")],
+        )
+        .await
     }
 
     pub async fn recent(&self) -> Result<Vec<Track>, Error> {
@@ -546,4 +559,11 @@ pub fn http_client() -> reqwest::Client {
         .read_timeout(Duration::from_secs(20))
         .build()
         .expect("the TLS setup is fixed at build time")
+}
+
+/// One answer holds the song and what only its own page shows.
+fn song(value: serde_json::Value) -> Result<(Track, Details), Error> {
+    let unexpected = |error: serde_json::Error| Error::Unexpected(error.to_string());
+    let details = Details::deserialize(&value).map_err(unexpected)?;
+    Ok((serde_json::from_value(value).map_err(unexpected)?, details))
 }

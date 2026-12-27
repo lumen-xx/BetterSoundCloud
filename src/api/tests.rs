@@ -157,7 +157,12 @@ async fn a_rejected_refresh_signs_out() {
 async fn the_token_never_follows_a_link_to_another_host() {
     let (base, log) = serve(|_, _| json(json!({"collection": []}))).await;
     let (client, _) = client("http://api.invalid", now() + 3000);
-    assert!(client.more(&format!("{base}/tracks")).await.is_err());
+    assert!(
+        client
+            .more::<model::Track>(&format!("{base}/tracks"))
+            .await
+            .is_err()
+    );
     assert!(log.lock().unwrap().is_empty());
 }
 
@@ -372,7 +377,10 @@ async fn relay_lists_wait_for_the_first_copy_and_go_on_page_by_page() {
     let (relay, _) = relay(&base, Some("s"));
     let first = relay.search("a b&c").await.unwrap();
     assert_eq!(first.collection[0].urn, "soundcloud:tracks:1");
-    let second = relay.more(&first.next_href.unwrap()).await.unwrap();
+    let second = relay
+        .more::<model::Track>(&first.next_href.unwrap())
+        .await
+        .unwrap();
     assert_eq!(second.collection[0].urn, "soundcloud:tracks:2");
     assert!(second.next_href.is_none());
 }
@@ -419,4 +427,34 @@ fn albums_are_told_from_playlists() {
     assert!(playlist(json!({"set_type": "ALBUM"})).is_album());
     assert!(playlist(json!({"playlist_type": "ep", "set_type": null})).is_album());
     assert!(!playlist(json!({"playlist_type": "", "title": "album"})).is_album());
+}
+
+#[tokio::test]
+async fn relay_song_pages_have_numbers_and_comments() {
+    let (base, _) = serve(|request, _| match request.line.as_str() {
+        "GET /tracks/soundcloud%3Atracks%3A7" => json(json!({
+            "urn": "soundcloud:tracks:7", "title": "Moss", "description": null,
+            "created_at": "2026/05/14 18:30:00 +0000", "likes_count": 12, "comment_count": 2
+        })),
+        line if line.starts_with("GET /tracks/soundcloud%3Atracks%3A7/comments?") => json(json!({
+            "collection": [
+                {"urn": "soundcloud:comments:1", "body": "one", "timestamp": 1500, "user": null},
+                {"urn": "soundcloud:comments:2", "body": "two", "timestamp": "74000",
+                 "user": {"urn": "soundcloud:users:1", "username": "Mira"}},
+                {"urn": "soundcloud:comments:3", "body": "three", "timestamp": null}
+            ],
+            "has_more": true
+        })),
+        _ => (404, Vec::new()),
+    })
+    .await;
+    let (relay, _) = relay(&base, Some("s"));
+    let (track, details) = relay.song("soundcloud:tracks:7").await.unwrap();
+    assert_eq!(track.title, "Moss");
+    assert_eq!((details.likes(), details.reposts_count), (Some(12), None));
+    let page = relay.comments("soundcloud:tracks:7").await.unwrap();
+    let moments: Vec<_> = page.collection.iter().map(|one| one.timestamp).collect();
+    assert_eq!(moments, [Some(1500), Some(74000), None]);
+    assert_eq!(page.collection[1].user.username, "Mira");
+    assert!(page.next_href.is_some());
 }

@@ -32,6 +32,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Page::Recent => recent(app),
         Page::Search => search(app),
         Page::Playlist(urn) => playlist(app, urn),
+        Page::Song(urn) => super::song::view(app, urn),
         Page::Profile => profile(app),
     }
 }
@@ -175,7 +176,10 @@ fn connect(app: &App) -> Element<'_, Message> {
             Message::KeyForm,
         )));
     }
-    padded(container(card).center_x(Fill).padding(sides(24.0, 0.0)))
+    padded(
+        app,
+        container(card).center_x(Fill).padding(sides(24.0, 0.0)),
+    )
 }
 
 // Pieces the pages are made of
@@ -220,7 +224,7 @@ fn play_buttons<'a>(list: List) -> Row<'a, Message> {
 }
 
 /// Loads the next songs shortly before the end of the list comes into view.
-fn more<'a>(
+pub fn more<'a>(
     app: &'a App,
     next: Option<&'a String>,
     message: Message,
@@ -239,10 +243,11 @@ fn more<'a>(
 }
 
 /// A row of covers with arrows; `slot` tells the shelves of a page apart.
-fn shelf<'a>(
+pub fn shelf<'a>(
     slot: usize,
     title: &'a str,
     all: Option<Page>,
+    shuffle: Option<List>,
     tiles: Vec<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let arrow = |glyph, by| icon_button(glyph, 16.0, MUTED).on_press(Message::Slide(slot, by));
@@ -255,6 +260,9 @@ fn shelf<'a>(
                 .on_press(Message::Go(page))
                 .padding(sides(6.0, 10.0))
                 .style(|_, status| theme::ghost(status, 100.0))
+        }),
+        shuffle.filter(|_| tiles.len() > 1).map(|list| {
+            icon_button(Icon::Shuffle, 14.0, MUTED).on_press(Message::PlayAll(list, true))
         }),
         (tiles.len() > 3).then(|| {
             row![
@@ -305,7 +313,8 @@ fn discover(app: &App) -> Element<'_, Message> {
                 let tiles = tracks.iter().enumerate().map(|(at, track)| {
                     rows::tile(app, track, Message::Play(List::Shelf(index), at))
                 });
-                Some(shelf(index, &entry.title, None, tiles.collect()))
+                let list = Some(List::Shelf(index));
+                Some(shelf(index, &entry.title, None, list, tiles.collect()))
             }
             Remote::Failed(reason) => Some(
                 column![
@@ -329,6 +338,7 @@ fn discover(app: &App) -> Element<'_, Message> {
         false => shelves.collect(),
     };
     padded(
+        app,
         column![
             title("Discover"),
             Column::with_children(shelves).spacing(26)
@@ -346,7 +356,7 @@ fn library(app: &App) -> Element<'_, Message> {
             .enumerate()
             .map(|(at, track)| rows::tile(app, track, Message::Play(list.clone(), at)))
             .collect();
-        (!tiles.is_empty()).then(|| shelf(slot, name, Some(page), tiles))
+        (!tiles.is_empty()).then(|| shelf(slot, name, Some(page), None, tiles))
     };
     let playlists: Vec<_> = app
         .playlists
@@ -358,7 +368,7 @@ fn library(app: &App) -> Element<'_, Message> {
     let shelves: Vec<Element<'_, Message>> = [
         songs(0, "Recently played", Page::Recent, List::Recent),
         (!playlists.is_empty())
-            .then(|| shelf(1, "Your playlists", Some(Page::Playlists), playlists)),
+            .then(|| shelf(1, "Your playlists", Some(Page::Playlists), None, playlists)),
         songs(2, "Songs you like", Page::Likes, List::Likes),
         songs(3, "On this computer", Page::Downloads, List::Downloads),
     ]
@@ -377,7 +387,7 @@ fn library(app: &App) -> Element<'_, Message> {
         ),
         _ => Column::with_children(shelves).spacing(26).into(),
     };
-    padded(column![title("Library"), content].spacing(20))
+    padded(app, column![title("Library"), content].spacing(20))
 }
 
 fn likes(app: &App) -> Element<'_, Message> {
@@ -407,7 +417,7 @@ fn likes(app: &App) -> Element<'_, Message> {
         rows::count(count, "song"),
         Some(play_buttons(List::Likes)),
     );
-    padded(column![header, list].spacing(26))
+    padded(app, column![header, list].spacing(26))
 }
 
 fn recent(app: &App) -> Element<'_, Message> {
@@ -424,7 +434,7 @@ fn recent(app: &App) -> Element<'_, Message> {
         rows::count(app.list(&List::Recent).len() as u64, "song"),
         Some(play_buttons(List::Recent)),
     );
-    padded(column![header, list].spacing(26))
+    padded(app, column![header, list].spacing(26))
 }
 
 fn playlists(app: &App) -> Element<'_, Message> {
@@ -452,7 +462,7 @@ fn playlists(app: &App) -> Element<'_, Message> {
         container(rows::new_playlist(app, None)).max_width(340),
     ]
     .align_y(Alignment::Center);
-    padded(column![top, grid].spacing(20))
+    padded(app, column![top, grid].spacing(20))
 }
 
 fn search(app: &App) -> Element<'_, Message> {
@@ -505,7 +515,7 @@ fn search(app: &App) -> Element<'_, Message> {
         Find::Albums => playlists(true, "No albums found"),
     };
     let head = column![title(format!("“{}”", app.searched)), tabs].spacing(12);
-    padded(column![head, list].spacing(18))
+    padded(app, column![head, list].spacing(18))
 }
 
 fn downloads(app: &App) -> Element<'_, Message> {
@@ -553,6 +563,7 @@ fn downloads(app: &App) -> Element<'_, Message> {
         Some(tools),
     );
     padded(
+        app,
         column![
             header,
             zone,
@@ -640,7 +651,7 @@ fn playlist<'a>(app: &'a App, urn: &'a str) -> Element<'a, Message> {
         }),
         None => rows::waiting_rows(),
     };
-    padded(column![header, content].spacing(26))
+    padded(app, column![header, content].spacing(26))
 }
 
 fn profile(app: &App) -> Element<'_, Message> {
@@ -743,6 +754,7 @@ fn profile(app: &App) -> Element<'_, Message> {
         |_| rows::tracks(app, List::Mine, None),
     );
     padded(
+        app,
         column![
             header,
             about.map(|text| container(label(text, 14.0, MUTED).line_height(1.5)).max_width(620)),
@@ -948,6 +960,7 @@ fn settings(app: &App) -> Element<'_, Message> {
     });
 
     padded(
+        app,
         container(
             column![
                 strong("Settings", 30.0),

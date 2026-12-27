@@ -7,7 +7,7 @@ use std::f32::consts::TAU;
 use image::{Rgba, RgbaImage};
 
 use crate::api::Audio;
-use crate::api::model::{Playlist, Track, User};
+use crate::api::model::{Comment, Details, Playlist, Track, User};
 use crate::lyrics::{self, Line};
 
 const SONGS: [(&str, &str, &str, u64); 24] = [
@@ -125,6 +125,47 @@ pub fn playlists() -> Vec<Playlist> {
             ..Playlist::default()
         })
         .collect()
+}
+
+pub fn song(urn: &str) -> Option<(Track, Details)> {
+    let index: usize = urn.strip_prefix("demo:")?.parse().ok()?;
+    let details = Details {
+        description: Some(
+            "Written on the last train home and recorded in one take, with the window open.\n\nThank you for listening."
+                .into(),
+        ),
+        created_at: format!("2026/{:02}/14 18:30:00 +0000", 1 + index % 9),
+        comment_count: Some(comments().len() as u64),
+        favoritings_count: Some(310 + index as u64 * 97),
+        reposts_count: Some(12 + index as u64 * 5),
+        ..Details::default()
+    };
+    Some((track(index), details))
+}
+
+pub fn comments() -> Vec<Comment> {
+    [
+        ("Mira Vale", 74, "This part gets me every single time."),
+        ("Oskar Lind", 12, "That first chord!"),
+        ("Ada Quill", 131, "Played this on repeat the whole way home. The quiet bit in the middle is my favourite, it feels like the city goes to sleep for a moment."),
+        ("Hollis & Wren", 0, "Beautiful work."),
+        ("Nightform", 168, "Would love to remix this one"),
+        ("Juno Adair", 96, "Rainy window music"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (name, at, body))| Comment {
+        urn: format!("demo-comment:{index}"),
+        body: body.into(),
+        created_at: format!("2026/{:02}/03 09:12:00 +0000", 11 - index),
+        timestamp: (at > 0).then_some(at * 1000),
+        user: User {
+            username: name.into(),
+            avatar_url: Some(urn(60 + index)),
+            ..User::default()
+        },
+    })
+    .collect()
 }
 
 /// What a search for playlists finds.

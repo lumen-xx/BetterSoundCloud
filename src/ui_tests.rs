@@ -43,6 +43,16 @@ fn click(app: &mut App, text: &str) -> Vec<Message> {
     messages
 }
 
+fn click_at(app: &mut App, at: iced::Point) {
+    let mut ui = ui(app);
+    ui.point_at(at);
+    ui.simulate(iced_test::simulator::click());
+    let messages: Vec<Message> = ui.into_messages().collect();
+    for message in messages {
+        drop(app.update(message));
+    }
+}
+
 fn shows(app: &App, text: &str) -> bool {
     ui(app).find(text).is_ok()
 }
@@ -78,7 +88,15 @@ async fn the_sidebar_leads_to_every_page() {
 async fn clicking_a_song_plays_its_list() {
     let mut app = demo_app();
     click(&mut app, "Likes");
-    click(&mut app, "Glass Harbour");
+    // The third cover, left of its title.
+    app.now += std::time::Duration::from_secs(1);
+    let title = {
+        let mut ui = ui(&app);
+        let found = ui.find("Glass Harbour").unwrap();
+        found.visible_bounds().unwrap()
+    };
+    click_at(&mut app, iced::Point::new(title.x - 30.0, title.center_y()));
+    assert_eq!(app.page, Page::Likes);
     assert_eq!(app.player.queue.current().unwrap().title, "Glass Harbour");
     assert_eq!(app.player.phase, Phase::Loading);
     assert_eq!(app.player.queue.peek().unwrap().title, "Slow Orbit");
@@ -333,7 +351,10 @@ async fn long_lists_go_on_by_themselves_and_shuffle_covers_all_of_them() {
     drop(app.update(Message::Go(Page::Likes)));
     app.now += std::time::Duration::from_secs(1);
     // Far below, only the rows there exist, and the end asks for more.
-    drop(app.update(Message::Scrolled(100.0 * 57.0 - 400.0)));
+    drop(app.update(Message::Scrolled(crate::widgets::rail::Reach {
+        offset: 100.0 * 57.0 - 400.0,
+        ..Default::default()
+    })));
     assert!(shows(&app, "Song 99") && !shows(&app, "Song 3"));
     assert!(shows(&app, "Loading more…"));
 
@@ -549,4 +570,131 @@ async fn songs_loaded_ahead_keep_their_waveform() {
     let place = app.player.queue.upcoming().nth(1).unwrap().0;
     drop(app.update(Message::Jump(place)));
     assert!(app.peaks().is_some());
+}
+
+#[tokio::test]
+async fn a_click_on_a_song_opens_its_page_without_playing_it() {
+    let mut app = demo_app();
+    click(&mut app, "Likes");
+    app.now += std::time::Duration::from_secs(1);
+    click(&mut app, "Glass Harbour");
+    let urn = demo::likes()[2].urn.clone();
+    assert_eq!(app.page, Page::Song(urn.clone()));
+    assert!(app.player.queue.current().is_none());
+    app.now += std::time::Duration::from_secs(1);
+    assert!(shows(&app, "Loading comments…"));
+    drop(app.update(Message::SongInfo(
+        urn.clone(),
+        Ok(demo::song(&urn).unwrap()),
+    )));
+    drop(app.update(Message::SongSimilar(urn.clone(), Ok(demo::related()))));
+    let page = |comments: Vec<_>, next: Option<&str>| {
+        Ok(Batch {
+            collection: comments,
+            next_href: next.map(str::to_owned),
+            refreshing: false,
+        })
+    };
+    let all = demo::comments();
+    drop(app.update(Message::Comments(
+        urn.clone(),
+        page(all[..2].to_vec(), Some("2")),
+    )));
+    assert!(shows(&app, "14 Mar 2026") || shows(&app, "Tidewater Club  ·  14 Mar 2026  ·  4:02"));
+    assert!(shows(&app, "Similar songs"));
+    // The next page repeats one, as a new comment moved them all.
+    drop(app.update(Message::MoreComments));
+    drop(app.update(Message::CommentsMore(
+        urn.clone(),
+        page(all[1..].to_vec(), None),
+    )));
+    let song = &app.songs[&urn];
+    assert_eq!(song.comments.ready().unwrap().len(), all.len());
+    assert!(song.comments_next.is_none());
+    // Playing it goes on with songs like it.
+    click(&mut app, "Play");
+    assert_eq!(app.player.queue.current().unwrap().urn, urn);
+    assert!(app.player.queue.coming() > 3);
+    drop(app.update(Message::Back));
+    assert_eq!(app.page, Page::Likes);
+}
+
+#[tokio::test]
+async fn a_failed_song_page_can_be_tried_again() {
+    let mut app = demo_app();
+    let track = demo::likes()[1].clone();
+    let urn = track.urn.clone();
+    drop(app.update(Message::OpenSong(track)));
+    app.now += std::time::Duration::from_secs(1);
+    let refused = || crate::api::Error::Status(500);
+    drop(app.update(Message::SongInfo(urn.clone(), Err(refused()))));
+    drop(app.update(Message::Comments(urn, Err(refused()))));
+    assert!(shows(&app, "Night Bus Home"));
+    click(&mut app, "Try again");
+    assert!(shows(&app, "Loading comments…"));
+}
+
+#[tokio::test]
+async fn a_discover_section_can_be_shuffled() {
+    let mut app = demo_app();
+    app.shelves = vec![crate::app::Shelf {
+        title: "New".into(),
+        tracks: crate::app::Remote::Ready(demo::feed()),
+    }];
+    drop(app.update(Message::Go(Page::Discover)));
+    drop(app.update(Message::PlayAll(List::Shelf(0), true)));
+    let section = app.list(&List::Shelf(0));
+    let queue = &app.player.queue;
+    assert!(queue.shuffle && !section.is_empty());
+    assert_eq!(queue.coming() + 1, section.len());
+    assert!(section.contains(queue.current().unwrap()));
+}
+
+#[tokio::test]
+async fn the_scrollbar_moves_the_page_and_ends_above_the_player_bar() {
+    use crate::widgets::rail::Reach;
+    let mut app = demo_app();
+    drop(app.update(Message::Play(List::Likes, 0)));
+    drop(app.update(Message::Go(Page::Likes)));
+    app.now += std::time::Duration::from_secs(1);
+    drop(app.update(Message::Scrolled(Reach {
+        offset: 0.0,
+        content: 1300.0,
+        view: 709.0,
+    })));
+    // Low on the scrollbar, just above the bar.
+    click_at(
+        &mut app,
+        iced::Point::new(1024.0 - 7.0 - 6.0, 768.0 - 7.0 - 46.0 - 8.0),
+    );
+    assert!(app.reach.offset > 580.0, "{:?}", app.reach);
+    // In the bar itself, the page stays where it is.
+    let before = app.reach.offset;
+    click_at(
+        &mut app,
+        iced::Point::new(1024.0 - 7.0 - 6.0, 768.0 - 7.0 - 20.0),
+    );
+    assert_eq!(app.reach.offset, before);
+}
+
+#[tokio::test]
+async fn the_song_of_an_open_menu_stays_marked_where_it_was_clicked() {
+    let mut app = demo_app();
+    app.size = iced::Size::new(1024.0, 768.0);
+    drop(app.update(Message::Play(List::Likes, 0)));
+    let queue = open_queue(&mut app);
+    let track = app.player.queue.peek().unwrap().clone();
+    let other = app.player.queue.current().unwrap().clone();
+    for (at, in_queue) in [
+        (iced::Point::new(400.0, 400.0), false),
+        (iced::Point::new(queue.x + 50.0, queue.y + 20.0), true),
+    ] {
+        drop(app.update(Message::Pressed(at)));
+        drop(app.update(Message::Popup(Popup::Track(track.clone(), None))));
+        assert!(app.menu_is_for(&track, in_queue));
+        assert!(!app.menu_is_for(&track, !in_queue));
+        assert!(!app.menu_is_for(&other, in_queue));
+        drop(app.update(Message::ClosePopup));
+        assert!(!app.menu_is_for(&track, in_queue));
+    }
 }

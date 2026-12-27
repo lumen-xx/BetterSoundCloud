@@ -155,6 +155,7 @@ fn song<'a>(app: &'a App, track: &'a Track, place: usize) -> Element<'a, Message
     ]
     .spacing(10)
     .align_y(Alignment::Center);
+    let chosen = app.menu_is_for(track, true);
     let song = button(content)
         .on_press(Message::Jump(place))
         // A button puts its content at the top, so the room above it centres the song.
@@ -165,7 +166,7 @@ fn song<'a>(app: &'a App, track: &'a Track, place: usize) -> Element<'a, Message
         })
         .width(Fill)
         .height(ROW)
-        .style(|_, status| theme::ghost(status, 8.0));
+        .style(move |_, status| theme::ghost(rows::kept(chosen, status), 8.0));
     let remove = container(icon_button(Icon::X, 13.0, MUTED).on_press(Message::Unqueue(place)))
         .align_right(Fill)
         .center_y(Fill)
