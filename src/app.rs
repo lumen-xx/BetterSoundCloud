@@ -1,6 +1,7 @@
 //! The app's state and everything that can happen to it.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,7 @@ use crate::art::{self, Art, Gallery};
 use crate::backend::Backend;
 use crate::lyrics::{self, Lyrics};
 use crate::media::{Command, MediaKeys};
+use crate::native;
 use crate::player::{Phase, Player, Signal};
 use crate::store::{self, Accent, Backdrop, Equalizer, Scene, Secrets, Settings};
 use crate::theme;
@@ -236,6 +238,8 @@ pub enum Message {
     Accent(Accent),
     /// The close button on macOS: the window goes, the music stays.
     HideApp,
+    Minimize,
+    FullScreen,
     ToggleScenes,
     /// Moves a shelf of covers left (-1) or right (1).
     Slide(usize, f32),
@@ -363,6 +367,7 @@ pub struct App {
     queue_offsets: [f32; 2],
     pub dragged: Option<Dragged>,
     pub peek: Option<Peek>,
+    kept: KeptPlace,
     /// What hasn't reached SoundCloud yet, and when to ask again.
     pub sync: Option<Waiting>,
     sync_due: Option<Instant>,
@@ -437,23 +442,31 @@ pub struct Launch {
     pub tour: Option<PathBuf>,
 }
 
+/// What was written down last about the queue and the place in the song.
+struct KeptPlace {
+    at: Instant,
+    queue: u64,
+    urn: String,
+    seconds: f64,
+}
+
+impl Default for KeptPlace {
+    fn default() -> Self {
+        Self {
+            at: Instant::now(),
+            queue: 0,
+            urn: String::new(),
+            seconds: 0.0,
+        }
+    }
+}
+
 fn fade_in() -> Animation<bool> {
     Animation::new(false)
         .duration(Duration::from_millis(900))
         .easing(Easing::EaseInOut)
         .go(true, Instant::now())
 }
-
-/// Like ⌘H: a click on the Dock icon brings the window back.
-#[cfg(target_os = "macos")]
-fn hide_app() {
-    if let Some(main) = objc2::MainThreadMarker::new() {
-        objc2_app_kit::NSApplication::sharedApplication(main).hide(None);
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn hide_app() {}
 
 impl App {
     pub fn new(launch: &Launch) -> (Self, Task<Message>) {
@@ -494,6 +507,7 @@ impl App {
             queue_offsets: [0.0; 2],
             dragged: None,
             peek: None,
+            kept: KeptPlace::default(),
             sync: None,
             sync_due: None,
             looks: 0,
@@ -564,6 +578,9 @@ impl App {
             tour: launch.tour.clone(),
         };
         let mut tasks = vec![app.scan()];
+        if !launch.demo {
+            tasks.push(app.restore(store::Session::load(), &store::Place::load()));
+        }
         if !matches!(app.backend, Backend::None) {
             tasks.push(app.update(Message::Reconnect));
         }
@@ -1162,6 +1179,8 @@ impl App {
             if let Some(media) = &mut self.media {
                 media.moved();
             }
+        } else {
+            self.player.resume_at(position);
         }
     }
 
@@ -1175,6 +1194,7 @@ impl App {
             self.toast = None;
         }
         self.player.watch_spectrum(self.open.value());
+        self.keep_place();
         let mut tasks = Vec::new();
         for command in self
             .media
@@ -1267,6 +1287,78 @@ impl App {
     }
 
     /// SoundCloud Desktop's servers only know what they delivered, so the app remembers itself.
+    /// Shows the last song where it was left, ready to go on.
+    pub fn restore(&mut self, session: store::Session, place: &store::Place) -> Task<Message> {
+        let songs: Vec<Track> = session.songs.into_iter().map(Track::from).collect();
+        // A file may be gone by now.
+        let there = |track: &Track| track.local.as_ref().is_none_or(|file| file.exists());
+        if !songs.get(session.at).is_some_and(there) {
+            return Task::none();
+        }
+        let queue = &mut self.player.queue;
+        queue.restore(songs, session.at, session.shuffle, session.repeat);
+        let Some(track) = queue.current().cloned() else {
+            return Task::none();
+        };
+        let known = place.urn == track.urn;
+        self.player
+            .resume_at(if known { place.seconds } else { 0.0 });
+        let art = track.artwork().map(str::to_owned);
+        Task::batch([
+            self.artwork([art.clone()], art::Size::Large),
+            self.artwork([art], art::Size::Small),
+            self.warm_up(),
+        ])
+    }
+
+    /// Loads the restored song, so it plays at once and shows its waveform.
+    fn warm_up(&mut self) -> Task<Message> {
+        let track = self.player.queue.current().cloned();
+        let track = track.filter(|track| {
+            self.player.phase == Phase::Idle
+                && self.player.is_shown()
+                && (track.is_local() || self.user().is_some())
+        });
+        track.map_or(Task::none(), |track| self.fetch(track))
+    }
+
+    /// Notes about once a second what plays and where, as the app may be quit at any time.
+    fn keep_place(&mut self) {
+        const BEFORE: usize = 30;
+        const AFTER: usize = 400;
+        if self.kept.at.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.kept.at = Instant::now();
+        let queue = &self.player.queue;
+        let Some(track) = queue.current() else { return };
+        if matches!(self.backend, Backend::Demo) || (self.user().is_none() && !track.is_local()) {
+            return;
+        }
+        let (songs, at) = queue.around(BEFORE, AFTER);
+        let mut hasher = std::hash::DefaultHasher::new();
+        songs.iter().for_each(|track| track.urn.hash(&mut hasher));
+        (at, queue.shuffle, queue.repeat).hash(&mut hasher);
+        let queue_now = hasher.finish();
+        if queue_now != self.kept.queue {
+            self.kept.queue = queue_now;
+            let session = store::Session {
+                songs: songs.into_iter().map(store::Kept::from).collect(),
+                at,
+                shuffle: queue.shuffle,
+                repeat: queue.repeat,
+            };
+            session.save();
+        }
+        let seconds = self.player.position();
+        if self.kept.urn != track.urn || (self.kept.seconds - seconds).abs() > 0.3 {
+            self.kept.urn = track.urn.clone();
+            self.kept.seconds = seconds;
+            let urn = track.urn.clone();
+            store::Place { urn, seconds }.save();
+        }
+    }
+
     fn remember(&mut self) {
         let Some(track) = self.player.queue.current().cloned() else {
             return;
@@ -1431,6 +1523,7 @@ impl App {
             Message::Quiet => {}
             Message::Opened(id) => {
                 self.window = Some(id);
+                native::hide_buttons();
                 let mut tasks = Vec::new();
                 #[cfg(target_os = "windows")]
                 tasks.push(window::run(id, |window| {
@@ -1605,7 +1698,13 @@ impl App {
                 self.settings.tinted = false;
                 self.save();
             }
-            Message::HideApp => hide_app(),
+            Message::HideApp => native::hide_app(),
+            Message::Minimize => {
+                return self
+                    .window
+                    .map_or(Task::none(), |id| window::minimize(id, true));
+            }
+            Message::FullScreen => native::full_screen(),
             Message::ToggleScenes => self.scene_menu = !self.scene_menu,
             Message::Slide(shelf, direction) => {
                 let left = match self.glide {
@@ -1626,6 +1725,7 @@ impl App {
                 self.session = Session::SignedIn(user);
                 self.sync_due = Some(Instant::now());
                 return Task::batch([
+                    self.warm_up(),
                     self.load_likes(),
                     self.load_playlists(),
                     self.artwork([avatar], art::Size::Large),
@@ -1671,6 +1771,7 @@ impl App {
                         }
                         Secrets::clear();
                         store::clear_history();
+                        store::clear_session();
                     },
                     |()| Message::Disconnected,
                 );

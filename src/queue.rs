@@ -1,10 +1,11 @@
 //! What plays, in which order.
 
 use rand::seq::SliceRandom;
+use serde::{Deserialize, Serialize};
 
 use crate::api::model::Track;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Repeat {
     #[default]
     Off,
@@ -50,6 +51,29 @@ impl Queue {
         if self.shuffle {
             self.mix();
         }
+    }
+
+    /// The songs around the current one in playing order, and which of them is current.
+    pub fn around(&self, before: usize, after: usize) -> (Vec<&Track>, usize) {
+        let first = self.at.saturating_sub(before);
+        let near = self
+            .order
+            .iter()
+            .skip(first)
+            .take(self.at - first + 1 + after);
+        (
+            near.map(|&index| &self.tracks[index]).collect(),
+            self.at - first,
+        )
+    }
+
+    /// Brings back songs in the order they had, without shuffling them anew.
+    pub fn restore(&mut self, tracks: Vec<Track>, at: usize, shuffle: bool, repeat: Repeat) {
+        self.at = at.min(tracks.len().saturating_sub(1));
+        self.order = (0..tracks.len()).collect();
+        self.tracks = tracks;
+        self.shuffle = shuffle;
+        self.repeat = repeat;
     }
 
     /// Shuffles everything but the current track, which moves to the front.
@@ -379,6 +403,26 @@ mod tests {
         assert_eq!(urns(&queue), coming[..3]);
         queue.jump(8);
         assert!(urns(&queue).is_empty());
+    }
+
+    #[test]
+    fn the_songs_around_come_back_in_their_shuffled_order() {
+        let mut queue = Queue {
+            shuffle: true,
+            ..Queue::default()
+        };
+        queue.set(&tracks(40), 3);
+        queue.jump(12);
+        let (near, at) = queue.around(5, 10);
+        assert_eq!((near.len(), at), (16, 5));
+        let near: Vec<Track> = near.into_iter().cloned().collect();
+        let coming: Vec<String> = near[6..].iter().map(|track| track.urn.clone()).collect();
+        let mut back = Queue::default();
+        back.restore(near, at, true, Repeat::All);
+        assert_eq!(back.current(), queue.current());
+        let next: Vec<String> = back.upcoming().map(|(_, t)| t.urn.clone()).collect();
+        assert_eq!(next, coming);
+        assert_eq!(Queue::default().around(5, 10).0.len(), 0);
     }
 
     #[test]

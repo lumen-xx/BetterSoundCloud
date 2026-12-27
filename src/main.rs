@@ -9,6 +9,7 @@ mod keychain;
 mod local;
 mod lyrics;
 mod media;
+mod native;
 mod player;
 mod queue;
 mod store;

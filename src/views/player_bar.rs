@@ -182,7 +182,7 @@ pub fn controls(app: &App, size: f32) -> Element<'_, Message> {
 
 /// The song itself as the seek bar.
 pub fn waveform(app: &App, color: Color, detailed: bool, height: f32) -> Element<'_, Message> {
-    let loaded = app.player.phase != Phase::Idle;
+    let loaded = app.player.is_shown();
     Waveform {
         peaks: app.peaks().filter(|_| loaded).cloned(),
         position: app.position(),

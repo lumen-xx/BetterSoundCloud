@@ -1,4 +1,4 @@
-use iced::widget::{Id, container, mouse_area, row, space, stack, text_input};
+use iced::widget::{Id, button, container, mouse_area, row, space, stack, text_input};
 use iced::{Alignment, Element, Fill};
 use lucide_icons::Icon;
 
@@ -76,9 +76,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .center_y(sidebar::CLOSED)
             .padding(iced::Padding {
                 right: 11.0,
-                // The window buttons on macOS are wider than the closed sidebar.
+                // The window buttons on macOS reach further than the closed sidebar.
                 left: if cfg!(target_os = "macos") {
-                    30.0 * (1.0 - sidebar::openness(app))
+                    40.0 * (1.0 - sidebar::openness(app))
                 } else {
                     0.0
                 },
@@ -88,4 +88,27 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .on_press(Message::DragWindow)
     .on_double_click(Message::ZoomWindow)
     .into()
+}
+
+/// Close, minimise and full screen, for macOS: in line with the header and the sidebar's icons.
+/// Other systems have a title bar of their own.
+pub fn window_buttons(height: f32) -> Element<'static, Message> {
+    const EDGE: f32 = 24.0;
+    let action = |glyph, size, message| {
+        button(container(icon(glyph, size, MUTED)).center(Fill))
+            .on_press(message)
+            .width(EDGE)
+            .height(EDGE)
+            .padding(0)
+            .style(|_, status| theme::ghost(status, 7.0))
+    };
+    let buttons = row![
+        action(Icon::X, 15.0, Message::HideApp),
+        action(Icon::Minus, 15.0, Message::Minimize),
+        action(Icon::Maximize2, 11.5, Message::FullScreen),
+    ];
+    container(buttons)
+        .center_y(height)
+        .padding(iced::Padding::ZERO.left(sidebar::CLOSED / 2.0 - EDGE / 2.0))
+        .into()
 }

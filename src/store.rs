@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::auth::{Credentials, Tokens};
 use crate::api::model::Track;
 use crate::keychain;
+use crate::queue::Repeat;
 
 const SERVICE: &str = "BetterSoundCloud";
 
@@ -245,6 +246,79 @@ pub fn clear_history() {
     }
 }
 
+/// The queue, to go on with after a restart.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub songs: Vec<Kept>,
+    pub at: usize,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kept {
+    track: Track,
+    /// A track itself doesn't tell where its file is.
+    file: Option<PathBuf>,
+}
+
+impl From<&Track> for Kept {
+    fn from(track: &Track) -> Self {
+        Self {
+            track: track.clone(),
+            file: track.local.clone(),
+        }
+    }
+}
+
+impl From<Kept> for Track {
+    fn from(kept: Kept) -> Self {
+        Self {
+            local: kept.file,
+            ..kept.track
+        }
+    }
+}
+
+/// The song and its second. It changes all the time, so it has a small file of its own.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Place {
+    pub urn: String,
+    pub seconds: f64,
+}
+
+const SESSION: &str = "queue.json";
+const PLACE: &str = "place.json";
+
+impl Session {
+    pub fn load() -> Self {
+        read(SESSION).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        write(SESSION, self);
+    }
+}
+
+impl Place {
+    pub fn load() -> Self {
+        read(PLACE).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        write(PLACE, self);
+    }
+}
+
+pub fn clear_session() {
+    for path in [SESSION, PLACE].into_iter().filter_map(file) {
+        std::fs::remove_file(path).ok();
+    }
+}
+
 impl Settings {
     pub fn load() -> Self {
         read("settings.json").unwrap_or_default()
@@ -285,6 +359,26 @@ impl Secrets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_queue_still_knows_the_files_of_its_songs() {
+        let own = Track {
+            urn: "file".into(),
+            local: Some("/music/own.mp3".into()),
+            ..Track::default()
+        };
+        let session = Session {
+            songs: vec![Kept::from(&own), Kept::from(&Track::default())],
+            at: 1,
+            shuffle: true,
+            repeat: Repeat::One,
+        };
+        let text = serde_json::to_string(&session).unwrap();
+        let back: Session = serde_json::from_str(&text).unwrap();
+        assert_eq!((back.at, back.shuffle, back.repeat), (1, true, Repeat::One));
+        let songs: Vec<Track> = back.songs.into_iter().map(Track::from).collect();
+        assert_eq!(songs, [own, Track::default()]);
+    }
 
     #[test]
     fn old_or_partial_settings_keep_their_values() {

@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "better-soundcloud"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
@@ -46,7 +46,7 @@ keyring = { version = "3", features = ["windows-native", "sync-secret-service", 
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"] }
 
 # See vendor/iced_wgpu/CHANGES.md.
 [patch.crates-io]

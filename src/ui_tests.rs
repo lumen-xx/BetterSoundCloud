@@ -698,3 +698,70 @@ async fn the_song_of_an_open_menu_stays_marked_where_it_was_clicked() {
         assert!(!app.menu_is_for(&track, in_queue));
     }
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn the_window_buttons_work_on_every_page_and_in_the_big_player() {
+    let mut app = demo_app();
+    drop(app.update(Message::Play(List::Likes, 0)));
+    for (big, middle) in [(false, 26.0), (true, views::now_playing::TOP / 2.0)] {
+        if big {
+            drop(app.update(Message::ToggleNowPlaying));
+        }
+        app.now += std::time::Duration::from_secs(2);
+        let pressed = |x: f32| {
+            let mut ui = ui(&app);
+            ui.point_at(iced::Point::new(x, middle));
+            ui.simulate(iced_test::simulator::click());
+            ui.into_messages().collect::<Vec<_>>()
+        };
+        let has = |all: Vec<Message>, wanted: fn(&Message) -> bool| {
+            // Nothing behind them hears the click, so the window isn't dragged.
+            assert!(!all.iter().any(|one| matches!(one, Message::DragWindow)));
+            all.iter().any(wanted)
+        };
+        assert!(has(pressed(26.0), |one| matches!(one, Message::HideApp)));
+        assert!(has(pressed(50.0), |one| matches!(one, Message::Minimize)));
+        assert!(has(pressed(74.0), |one| matches!(one, Message::FullScreen)));
+    }
+}
+
+#[tokio::test]
+async fn after_a_restart_the_last_song_waits_where_it_was_left() {
+    use crate::store::{Kept, Place, Session};
+    let songs = demo::likes();
+    let session = || Session {
+        songs: songs.iter().map(Kept::from).collect(),
+        at: 2,
+        ..Session::default()
+    };
+    let place = |urn: &str| Place {
+        urn: urn.into(),
+        seconds: 61.0,
+    };
+    let mut app = demo_app();
+    drop(app.restore(session(), &place(&songs[2].urn)));
+    assert_eq!(app.player.phase, Phase::Idle);
+    assert_eq!(app.position(), 61.0);
+    assert!(shows(&app, "1:01") && !shows(&app, "Nothing playing"));
+    // It can be moved before it plays, and goes on from there.
+    app.seek(30.0);
+    drop(app.update(Message::Toggle));
+    assert_eq!(app.player.queue.current().unwrap().urn, songs[2].urn);
+    assert_eq!(app.position(), 30.0);
+    // The place of another song doesn't count, and a lost file brings nothing back.
+    let mut app = demo_app();
+    drop(app.restore(session(), &place("other")));
+    assert_eq!(app.position(), 0.0);
+    let gone = crate::api::model::Track {
+        local: Some("/nowhere/gone.mp3".into()),
+        ..songs[0].clone()
+    };
+    let mut app = demo_app();
+    let session = Session {
+        songs: vec![Kept::from(&gone)],
+        ..Session::default()
+    };
+    drop(app.restore(session, &place(&gone.urn)));
+    assert!(app.player.queue.current().is_none());
+}

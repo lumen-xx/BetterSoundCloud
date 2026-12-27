@@ -12,6 +12,9 @@ use crate::theme;
 
 const KNOB: Size = Size::new(16.0, 11.0);
 const TRACK: f32 = 4.0;
+/// A canvas cuts off what leaves it, so the ends leave room for the knob while it is pressed.
+const GROWTH: f32 = 2.0;
+const END: f32 = (KNOB.width + GROWTH) / 2.0;
 
 fn capsule(frame: &mut canvas::Frame, center: Point, size: Size, color: Color) {
     frame.fill(
@@ -22,15 +25,6 @@ fn capsule(frame: &mut canvas::Frame, center: Point, size: Size, color: Color) {
         ),
         color,
     );
-}
-
-fn knob(frame: &mut canvas::Frame, center: Point, size: Size, color: Color) {
-    for spread in [5.0, 3.0, 1.5] {
-        let shadow = Size::new(size.width + spread, size.height + spread);
-        let below = Point::new(center.x, center.y + 1.0);
-        capsule(frame, below, shadow, theme::black(0.1));
-    }
-    capsule(frame, center, size, color);
 }
 
 struct Slider<'a, M> {
@@ -98,8 +92,8 @@ impl<M> Slider<'_, M> {
     }
 
     fn at(&self, x: f32, bounds: Rectangle) -> f64 {
-        let reach = (bounds.width - KNOB.width).max(1.0);
-        let fraction = ((x - bounds.x - KNOB.width / 2.0) / reach).clamp(0.0, 1.0);
+        let reach = (bounds.width - 2.0 * END).max(1.0);
+        let fraction = ((x - bounds.x - END) / reach).clamp(0.0, 1.0);
         self.snap(self.from + f64::from(fraction) * (self.to - self.from))
     }
 
@@ -178,8 +172,8 @@ impl<M: Clone> canvas::Program<M> for Slider<'_, M> {
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let middle = bounds.height / 2.0;
-        let reach = bounds.width - KNOB.width;
-        let place = |fraction: f32| KNOB.width / 2.0 + reach * fraction;
+        let reach = bounds.width - 2.0 * END;
+        let place = |fraction: f32| END + reach * fraction;
         let x = place(state.shown.unwrap_or_else(|| self.fraction()));
         let rail = |from: f32, to: f32| {
             Path::rounded_rectangle(
@@ -198,10 +192,10 @@ impl<M: Clone> canvas::Program<M> for Slider<'_, M> {
             }
         }
         let size = Size::new(
-            KNOB.width + state.pressed * 2.0,
-            KNOB.height + state.pressed * 2.0,
+            KNOB.width + state.pressed * GROWTH,
+            KNOB.height + state.pressed * GROWTH,
         );
-        knob(&mut frame, Point::new(x, middle), size, Color::WHITE);
+        capsule(&mut frame, Point::new(x, middle), size, Color::WHITE);
         vec![frame.into_geometry()]
     }
 
@@ -218,6 +212,8 @@ impl<M: Clone> canvas::Program<M> for Slider<'_, M> {
     }
 }
 
+const SWITCH: Size = Size::new(42.0, 22.0);
+
 struct Switch<M> {
     on: bool,
     message: M,
@@ -228,8 +224,8 @@ pub fn switch<'a, M: Clone + 'a>(on: bool, message: fn(bool) -> M) -> Element<'a
         on,
         message: message(!on),
     })
-    .width(42)
-    .height(22)
+    .width(SWITCH.width + 2.0)
+    .height(SWITCH.height + 2.0)
     .into()
 }
 
@@ -276,13 +272,13 @@ impl<M: Clone> canvas::Program<M> for Switch<M> {
         let on = state.shown.unwrap_or(f32::from(self.on));
         let middle = Point::new(bounds.width / 2.0, bounds.height / 2.0);
         let color = theme::blend(theme::white(0.18), theme::accent(), on);
-        capsule(&mut frame, middle, bounds.size(), color);
-        let size = Size::new(24.0, bounds.height - 4.0);
-        let reach = bounds.width - size.width - 4.0;
-        let center = Point::new(2.0 + size.width / 2.0 + reach * on, middle.y);
+        capsule(&mut frame, middle, SWITCH, color);
+        let size = Size::new(24.0, SWITCH.height - 4.0);
+        let reach = SWITCH.width - size.width - 4.0;
+        let center = Point::new(middle.x + reach * (on - 0.5), middle.y);
         // White on grey while off, nearly black on white while on.
         let color = theme::blend(Color::WHITE, theme::ON_ACCENT, on);
-        knob(&mut frame, center, size, color);
+        capsule(&mut frame, center, size, color);
         vec![frame.into_geometry()]
     }
 

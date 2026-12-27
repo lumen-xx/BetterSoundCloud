@@ -95,6 +95,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let below = Vector::new(0.0, (1.0 - shown) * app.size.height);
         layers = layers.push(motion(opaque(now_playing::view(app))).offset(below));
     }
+    if cfg!(target_os = "macos") {
+        // Over the big player, too, whose header is higher.
+        let height = sidebar::CLOSED + (now_playing::TOP - sidebar::CLOSED) * shown;
+        layers = layers.push(topbar::window_buttons(height));
+    }
     if let Some(popup) = &app.popup {
         layers = layers.push(match popup {
             Popup::Track(track, within) => song_menu(app, track, within.as_ref()),

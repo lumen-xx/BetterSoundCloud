@@ -17,7 +17,7 @@ use crate::widgets::fitted::running;
 const LYRIC_SIZE: f32 = 25.0;
 const LYRIC_LINE: f32 = 33.0;
 const LYRIC_GAP: f32 = 17.0;
-const TOP: f32 = 54.0;
+pub const TOP: f32 = 54.0;
 const SIDE: f32 = 40.0;
 const BOTTOM: f32 = 26.0;
 const GAP: f32 = 16.0;

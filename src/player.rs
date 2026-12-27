@@ -81,6 +81,8 @@ pub struct Player {
     pub generation: u64,
     /// The user paused while the track was still loading.
     hold: bool,
+    /// Where the current song goes on once it plays: after a restart, or moved there meanwhile.
+    resume: Option<(String, f64)>,
     ready: HashMap<String, Audio>,
     loading: HashMap<String, Progress>,
 }
@@ -102,6 +104,7 @@ impl Player {
             duration: 0.0,
             generation: 0,
             hold: false,
+            resume: None,
             ready: HashMap::new(),
             loading: HashMap::new(),
         };
@@ -126,6 +129,7 @@ impl Player {
         self.phase = Phase::Loading;
         self.hold = false;
         self.duration = track.duration as f64 / 1000.0;
+        self.resume = self.resume.take().filter(|(urn, _)| *urn == track.urn);
         if !self.ready.contains_key(&track.urn) {
             self.engine.stop();
             return None;
@@ -140,7 +144,8 @@ impl Player {
             engine: self.engine.clone(),
             audio,
             options: LoadOptions {
-                start_paused: self.hold,
+                // Nothing of the beginning is heard before it moves on.
+                start_paused: self.hold || self.resume.is_some(),
                 cache_key: None,
                 crossfade: fade.map(|seconds| Crossfade {
                     ms: (seconds * 1000.0) as u64,
@@ -160,10 +165,35 @@ impl Player {
         } else {
             Phase::Playing
         };
+        if let Some((_, seconds)) = self.resume.take() {
+            let end = (self.duration - 0.5).max(0.0);
+            if let Err(error) = self.engine.seek(seconds.min(end)) {
+                tracing::warn!("resume: {error}");
+            }
+            if !self.hold {
+                self.engine.play();
+            }
+        }
         if self.hold {
             self.engine.pause();
         }
         self.trim();
+    }
+
+    /// Shows the current song at this second, without playing it.
+    pub fn resume_at(&mut self, seconds: f64) {
+        if let Some(track) = self.queue.current() {
+            if self.phase == Phase::Idle {
+                self.duration = track.duration as f64 / 1000.0;
+            }
+            let seconds = seconds.clamp(0.0, (self.duration - 0.5).max(0.0));
+            self.resume = Some((track.urn.clone(), seconds));
+        }
+    }
+
+    /// Whether there is a song on the timeline.
+    pub fn is_shown(&self) -> bool {
+        self.phase != Phase::Idle || self.resume.is_some()
     }
 
     /// Keeps only audio that may be needed soon.
@@ -226,7 +256,7 @@ impl Player {
     pub fn position(&self) -> f64 {
         match self.phase {
             Phase::Playing | Phase::Paused => self.engine.position().min(self.duration.max(0.0)),
-            _ => 0.0,
+            _ => self.resume.as_ref().map_or(0.0, |(_, seconds)| *seconds),
         }
     }
 
@@ -253,6 +283,7 @@ impl Player {
     pub fn stop(&mut self) {
         self.generation += 1;
         self.engine.stop();
+        self.resume = None;
         self.phase = Phase::Idle;
     }
 
@@ -387,6 +418,41 @@ mod tests {
         player.toggle();
         assert_eq!(player.phase, Phase::Playing);
         assert!(player.engine.is_playing());
+    }
+
+    #[tokio::test]
+    async fn a_song_goes_on_where_it_was_left() {
+        let mut player = player(2);
+        player.queue.restore(
+            ["0", "1"]
+                .map(|urn| Track {
+                    urn: urn.into(),
+                    duration: 6000,
+                    ..Track::default()
+                })
+                .to_vec(),
+            0,
+            false,
+            crate::queue::Repeat::Off,
+        );
+        player.resume_at(3.5);
+        assert!(player.is_shown() && player.phase == Phase::Idle);
+        assert_eq!((player.position(), player.duration), (3.5, 6.0));
+        arrive(&mut player, "0", 6.0);
+        let load = player.start(None).unwrap();
+        assert_eq!(player.position(), 3.5, "it doesn't jump back while loading");
+        let duration = load.run().await.unwrap();
+        player.loaded(duration);
+        assert_eq!(player.phase, Phase::Playing);
+        assert!(player.engine.is_playing());
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let position = player.position();
+        assert!((3.4..4.6).contains(&position), "{position}");
+        // Another song starts at its beginning.
+        player.resume_at(5.0);
+        player.queue.advance(true);
+        player.start(None);
+        assert_eq!(player.position(), 0.0);
     }
 
     #[test]
