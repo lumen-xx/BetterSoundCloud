@@ -22,8 +22,7 @@ use crate::lyrics::{self, Lyrics};
 use crate::media::{Command, MediaKeys};
 use crate::native;
 use crate::player::{Phase, Player, Signal};
-use crate::store::{self, Accent, Backdrop, Equalizer, Scene, Secrets, Settings};
-use crate::theme;
+use crate::store::{self, Accent, Backdrop, Equalizer, Palette, Scene, Secrets, Settings};
 use crate::updater::{self, Update};
 use crate::widgets::rail::Reach;
 use crate::widgets::waveform::{self, Peaks, Peek};
@@ -233,7 +232,7 @@ pub enum Message {
     Scene(Scene),
     ScenePerSong(bool),
     Backdrop(Backdrop),
-    Tinted(bool),
+    Palette(Palette),
     Accent(Accent),
     /// The close button on macOS: the window goes, the music stays.
     HideApp,
@@ -487,7 +486,6 @@ impl App {
         } else {
             Settings::load()
         };
-        theme::set_accent(settings.accent);
         let secrets = if launch.demo {
             Secrets::default()
         } else {
@@ -1722,15 +1720,12 @@ impl App {
                 self.settings.backdrop = backdrop;
                 self.save();
             }
-            Message::Tinted(on) => {
-                self.settings.tinted = on;
+            Message::Palette(palette) => {
+                self.settings.palette = palette;
                 self.save();
             }
             Message::Accent(accent) => {
-                theme::set_accent(accent);
                 self.settings.accent = accent;
-                // The background shows it, too, instead of the song's colours.
-                self.settings.tinted = false;
                 self.save();
             }
             Message::HideApp => native::hide_app(),

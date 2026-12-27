@@ -407,19 +407,40 @@ async fn the_background_is_chosen_in_the_settings() {
 
 #[tokio::test]
 async fn an_accent_colours_the_background_but_not_the_big_player() {
-    use crate::store::Accent;
+    use crate::store::{Accent, Palette};
     let mut app = demo_app();
     drop(app.update(Message::Play(List::Likes, 0)));
-    assert!(app.settings.tinted);
+    drop(app.update(Message::Palette(Palette::Chosen)));
     drop(app.update(Message::Accent(Accent::Blue)));
     let blue = crate::theme::accent_color(Accent::Blue);
     assert_eq!(views::accent(&app), blue);
-    assert!(!app.settings.tinted);
     let [_, middle, _] = views::backdrop_colors(&app);
     assert!(middle.b > middle.r);
     drop(app.update(Message::ToggleNowPlaying));
     assert_eq!(views::accent(&app), crate::theme::TEXT);
-    drop(app.update(Message::Accent(Accent::White)));
+}
+
+#[tokio::test]
+async fn colours_come_from_the_song_the_accent_or_both() {
+    use crate::store::{Accent, Palette};
+    let mut app = demo_app();
+    drop(app.update(Message::Accent(Accent::Blue)));
+    let blue = crate::theme::accent_color(Accent::Blue);
+    // Without a song there is nothing to follow.
+    let plain = crate::theme::TONES;
+    drop(app.update(Message::Go(Page::Settings)));
+    app.now += std::time::Duration::from_secs(2);
+    let looks = |app: &App| (views::accent(app), views::backdrop_colors(app) == plain);
+    assert_eq!(looks(&app), (blue, true));
+    click(&mut app, "My colour");
+    assert_eq!(looks(&app), (blue, false));
+    assert!(shows(&app, "Accent"));
+    click(&mut app, "From the song");
+    assert_eq!(looks(&app), (crate::theme::TEXT, true));
+    assert!(!shows(&app, "Accent"));
+    click(&mut app, "Mixed");
+    assert_eq!(app.settings.palette, Palette::Mixed);
+    assert_eq!(looks(&app), (blue, true));
 }
 
 /// Presses, moves and lets go, as the mouse does it in the window.

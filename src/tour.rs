@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use iced::{Task, window};
 
 use crate::app::{App, Find, List, Message, Page, Panel, Popup};
-use crate::store::{Accent, Backdrop, Scene};
+use crate::store::{Accent, Backdrop, Palette, Scene};
 
-const SHOTS: [&str; 44] = [
+const SHOTS: [&str; 46] = [
     "discover",
     "likes",
     "menu",
@@ -29,6 +29,8 @@ const SHOTS: [&str; 44] = [
     "tile-menu",
     "accent-blue",
     "accent-orange",
+    "colours-song",
+    "colours-settings",
     "pages-paper",
     "pages-silk",
     "pages-contour",
@@ -128,15 +130,20 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
         }
         "accent-blue" => {
             app.popup = None;
-            app.update(Message::Accent(Accent::Blue))
+            Task::batch([
+                app.update(Message::Palette(Palette::Chosen)),
+                app.update(Message::Accent(Accent::Blue)),
+            ])
         }
         "accent-orange" => Task::batch([
             app.update(Message::Accent(Accent::Orange)),
             app.update(Message::Go(Page::Likes)),
         ]),
+        "colours-song" => app.update(Message::Palette(Palette::Song)),
+        "colours-settings" => app.update(Message::Go(Page::Settings)),
         "collapsed" => Task::batch([
             app.update(Message::Accent(Accent::White)),
-            app.update(Message::Tinted(true)),
+            app.update(Message::Palette(Palette::Mixed)),
             app.update(Message::Backdrop(Backdrop::default())),
             app.update(Message::ToggleSidebar),
             app.update(Message::Go(Page::Discover)),

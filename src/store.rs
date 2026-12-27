@@ -128,6 +128,37 @@ impl Accent {
     ];
 }
 
+/// Where the app's colours come from. The big player always follows the song.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Palette {
+    /// Icons, buttons and the background follow the cover.
+    Song,
+    /// Everything has the chosen accent.
+    Chosen,
+    /// Icons and buttons have the accent, the background follows the cover.
+    #[default]
+    Mixed,
+}
+
+impl Palette {
+    pub const ALL: [Self; 3] = [Self::Song, Self::Chosen, Self::Mixed];
+}
+
+/// Up to 0.2.5 this was a switch for the background only.
+fn palette<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Palette, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Switch(bool),
+        Palette(Palette),
+    }
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::Switch(true) => Palette::Mixed,
+        Stored::Switch(false) => Palette::Chosen,
+        Stored::Palette(palette) => palette,
+    })
+}
+
 /// What lies behind the pages.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Backdrop {
@@ -172,8 +203,8 @@ pub struct Settings {
     pub scene_per_song: bool,
     pub accent: Accent,
     pub backdrop: Backdrop,
-    /// The backdrop takes its colours from the cover.
-    pub tinted: bool,
+    #[serde(alias = "tinted", deserialize_with = "palette")]
+    pub palette: Palette,
 }
 
 impl Default for Settings {
@@ -199,7 +230,7 @@ impl Default for Settings {
             scene_per_song: false,
             accent: Accent::default(),
             backdrop: Backdrop::default(),
-            tinted: true,
+            palette: Palette::default(),
         }
     }
 }
@@ -359,6 +390,19 @@ impl Secrets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_old_colour_switch_still_counts() {
+        let of = |text: &str| serde_json::from_str::<Settings>(text).unwrap().palette;
+        assert_eq!(of(r#"{"tinted":true}"#), Palette::Mixed);
+        assert_eq!(of(r#"{"tinted":false}"#), Palette::Chosen);
+        assert_eq!(of("{}"), Palette::Mixed);
+        let song = Settings {
+            palette: Palette::Song,
+            ..Settings::default()
+        };
+        assert_eq!(of(&serde_json::to_string(&song).unwrap()), Palette::Song);
+    }
 
     #[test]
     fn a_kept_queue_still_knows_the_files_of_its_songs() {

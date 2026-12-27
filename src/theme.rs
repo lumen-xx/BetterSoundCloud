@@ -1,6 +1,6 @@
 //! Colours, text and the few widget styles the app is made of.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use iced::font::Weight;
 use iced::gradient::Linear;
@@ -37,16 +37,17 @@ pub const PAPER: Color = Color::from_rgb8(0x17, 0x15, 0x14);
 pub const TEXT: Color = Color::from_rgb8(0xF5, 0xF2, 0xEE);
 pub const MUTED: Color = Color::from_rgb8(0xA5, 0xA0, 0x9A);
 pub const FAINT: Color = Color::from_rgb8(0x7A, 0x75, 0x70);
-static ACCENT: AtomicU8 = AtomicU8::new(0);
+static ACCENT: AtomicU32 = AtomicU32::new(0xF5F2EE);
 
-/// Styles are made all over the views, so the chosen accent is kept here for them.
-pub fn set_accent(accent: Accent) {
-    ACCENT.store(accent as u8, Ordering::Relaxed);
+/// Styles are made all over the views, so the accent of the moment is kept here for them.
+pub fn set_accent(color: Color) {
+    let [r, g, b, _] = color.into_rgba8();
+    ACCENT.store(u32::from_be_bytes([0, r, g, b]), Ordering::Relaxed);
 }
 
 pub fn accent() -> Color {
-    let chosen = usize::from(ACCENT.load(Ordering::Relaxed));
-    accent_color(Accent::ALL.get(chosen).copied().unwrap_or_default())
+    let [_, r, g, b] = ACCENT.load(Ordering::Relaxed).to_be_bytes();
+    Color::from_rgb8(r, g, b)
 }
 
 pub fn accent_color(accent: Accent) -> Color {
@@ -67,16 +68,44 @@ pub fn accent_color(accent: Accent) -> Color {
 pub const ON_ACCENT: Color = WINDOW;
 
 /// Dark, middle and light, for the backgrounds.
-pub fn accent_tones() -> [Color; 3] {
-    let color = accent();
-    if color == TEXT {
+pub fn accent_tones(accent: Accent) -> [Color; 3] {
+    if accent == Accent::White {
         return TONES;
     }
+    let color = accent_color(accent);
     [
         blend(color, Color::BLACK, 0.78),
         blend(color, Color::BLACK, 0.4),
         blend(color, Color::BLACK, 0.1),
     ]
+}
+
+/// The strongest colour of a cover, light enough for icons and for dark text on it.
+pub fn accent_of(tones: [Color; 3]) -> Color {
+    const BRIGHT: f32 = 0.62;
+    let strength = |color: &Color| {
+        let most = color.r.max(color.g).max(color.b);
+        let least = color.r.min(color.g).min(color.b);
+        (most - least) / most.max(0.01)
+    };
+    let brightness = |color: Color| color.r * 0.3 + color.g * 0.59 + color.b * 0.11;
+    let strongest = tones
+        .into_iter()
+        .max_by(|one, other| strength(one).total_cmp(&strength(other)))
+        .unwrap_or(TEXT);
+    let most = strongest.r.max(strongest.g).max(strongest.b).max(0.01);
+    let lift = (BRIGHT / brightness(strongest).max(0.01)).min(1.0 / most);
+    let lifted = Color::from_rgb(strongest.r * lift, strongest.g * lift, strongest.b * lift);
+    // Deep blues and reds only get lighter with some white.
+    let now = brightness(lifted);
+    let white = ((BRIGHT - now) / (1.0 - now).max(0.01)).clamp(0.0, 1.0);
+    let light = blend(lifted, Color::WHITE, white);
+    // Grey covers have no colour to show; they get the plain accent.
+    blend(
+        TEXT,
+        light,
+        (strength(&strongest) * 4.0 - 0.8).clamp(0.0, 1.0),
+    )
 }
 
 /// For songs without a cover.
@@ -352,4 +381,27 @@ pub fn scrolled<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> scrollable::Sc
 
 pub fn sides(vertical: f32, horizontal: f32) -> Padding {
     Padding::from([vertical, horizontal])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cover_gives_an_accent_that_dark_text_reads_on() {
+        let brightness = |color: Color| color.r * 0.3 + color.g * 0.59 + color.b * 0.11;
+        for color in [
+            Color::from_rgb(0.05, 0.05, 0.5),
+            Color::from_rgb(0.6, 0.02, 0.02),
+            Color::from_rgb(0.1, 0.5, 0.2),
+            Color::from_rgb(0.9, 0.8, 0.1),
+        ] {
+            let accent = accent_of([color; 3]);
+            assert!((0.6..0.95).contains(&brightness(accent)), "{accent:?}");
+            let top = |c: Color| [c.r, c.g, c.b].map(|part| part >= c.r.max(c.g).max(c.b));
+            assert_eq!(top(accent), top(color), "{color:?} keeps its colour");
+        }
+        assert_eq!(accent_of([Color::from_rgb(0.4, 0.4, 0.4); 3]), TEXT);
+        assert_eq!(accent_of(TONES), TEXT);
+    }
 }

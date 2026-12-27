@@ -10,7 +10,7 @@ use crate::api::auth::REDIRECT_URI;
 use crate::api::model::{Playlist, Waiting};
 use crate::app::{App, Find, List, Message, Page, Popup, Remote, Session};
 use crate::art::Size;
-use crate::store::{Accent, Backdrop, Equalizer};
+use crate::store::{Accent, Backdrop, Equalizer, Palette};
 use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, sides, strong};
 use crate::updater;
 use crate::widgets::backdrop::Scenery;
@@ -766,6 +766,31 @@ fn profile(app: &App) -> Element<'_, Message> {
     )
 }
 
+fn palette_detail(palette: Palette) -> &'static str {
+    match palette {
+        Palette::Song => "Everything follows the cover of the song",
+        Palette::Chosen => "Everything has the accent you choose",
+        Palette::Mixed => "Your accent, with the song's colours behind the pages",
+    }
+}
+
+fn palettes(app: &App) -> Element<'_, Message> {
+    let choices = Palette::ALL.map(|palette| {
+        let selected = app.settings.palette == palette;
+        let name = match palette {
+            Palette::Song => "From the song",
+            Palette::Chosen => "My colour",
+            Palette::Mixed => "Mixed",
+        };
+        button(label(name, 13.0, if selected { TEXT } else { MUTED }))
+            .on_press(Message::Palette(palette))
+            .padding(sides(6.0, 12.0))
+            .style(move |_, status| theme::row_button(status, selected))
+            .into()
+    });
+    Row::with_children(choices).spacing(4).into()
+}
+
 fn accents(app: &App) -> Element<'_, Message> {
     let choices = Accent::ALL.map(|accent| {
         let chosen = app.settings.accent == accent;
@@ -974,16 +999,15 @@ fn settings(app: &App) -> Element<'_, Message> {
                         ]
                         .spacing(3),
                         backdrops(app),
-                        option(
-                            "Accent",
-                            "Icons, buttons and a hint of it behind the pages",
-                            accents(app)
-                        ),
-                        option(
-                            "Colours from the song",
-                            "Tints the background with the cover instead of the accent",
-                            switch(settings.tinted, Message::Tinted)
-                        ),
+                        option("Colours", palette_detail(settings.palette), palettes(app)),
+                        // Nothing would show it.
+                        (settings.palette != Palette::Song).then(|| {
+                            let detail = match settings.palette {
+                                Palette::Mixed => "Icons and buttons",
+                                _ => "Icons, buttons and a hint of it behind the pages",
+                            };
+                            option("Accent", detail, accents(app))
+                        }),
                     ],
                 ),
                 section(

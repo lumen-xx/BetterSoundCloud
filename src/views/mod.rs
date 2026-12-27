@@ -17,6 +17,7 @@ use lucide_icons::Icon;
 
 use crate::api::model::{Playlist, Track};
 use crate::app::{App, Message, Popup};
+use crate::store::Palette;
 use crate::theme::{self, MUTED, TEXT, label, scrolled, sides, strong};
 use crate::widgets::backdrop::Scenery;
 use crate::widgets::controls::presses;
@@ -37,6 +38,7 @@ const EDGE: f32 = 7.0;
 pub const GLASS: bool = cfg!(target_os = "macos");
 
 pub fn view(app: &App) -> Element<'_, Message> {
+    theme::set_accent(page_accent(app));
     let open = queue::openness(app);
     let page = turning(app);
     // Slides in at its full width; squeezing it would cut the names anew all the time.
@@ -71,7 +73,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     ];
     // The playing cover shines through the glass around the page.
     let mut glass = stack![space().width(Fill).height(Fill)];
-    if let Some(art) = app.current_art().filter(|_| app.settings.tinted) {
+    if let Some(art) = app
+        .current_art()
+        .filter(|_| app.settings.palette != Palette::Chosen)
+    {
         let fade = app.art_fade.interpolate(0.0, 1.0, app.now);
         glass = glass.push(
             image(art.blur.clone())
@@ -188,14 +193,22 @@ fn song_menu<'a>(
 pub fn accent(app: &App) -> iced::Color {
     match app.open.value() {
         true => TEXT,
-        false => theme::accent(),
+        false => page_accent(app),
+    }
+}
+
+/// The colour of icons and buttons on the pages.
+fn page_accent(app: &App) -> iced::Color {
+    match app.settings.palette {
+        Palette::Song => theme::accent_of(now_playing::tones(app)),
+        Palette::Chosen | Palette::Mixed => theme::accent_color(app.settings.accent),
     }
 }
 
 pub fn backdrop_colors(app: &App) -> [iced::Color; 3] {
-    match app.settings.tinted {
-        true => now_playing::tones(app),
-        false => theme::accent_tones(),
+    match app.settings.palette {
+        Palette::Song | Palette::Mixed => now_playing::tones(app),
+        Palette::Chosen => theme::accent_tones(app.settings.accent),
     }
 }
 

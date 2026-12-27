@@ -18,7 +18,7 @@ A minimal desktop player for SoundCloud, written entirely in Rust with [iced](ht
 - **The song is the seek bar.** Its waveform shows the loud and quiet parts; hover for the time, click or drag to jump.
 - **Lyrics** that follow the song. Click a line to jump to it.
 - **Profile.** Change your name and picture in the app (when signed in without an API key of your own).
-- **Backgrounds** for the whole app: Glow, Paper, Silk, Contour, Waves, Dots or Plain, in your accent colour or the colours of the song.
+- **Backgrounds** for the whole app: Glow, Paper, Silk, Contour, Waves, Dots or Plain, in your accent colour or the colours of the song. Icons and buttons can follow the song, too.
 - **Shuffle covers all your likes**, not just the ones already on screen, and long lists load as you scroll.
 - **Queue** beside every page: drag songs in, drag them into another order, or take them out. The next songs load ahead of time.
 - **A page for every song**: its numbers, the artist's text, similar songs and the comments. Click a cover to play, or the title to open the page.
