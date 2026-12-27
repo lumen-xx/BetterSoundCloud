@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::auth::{Credentials, Tokens};
 use crate::api::model::Track;
+use crate::keychain;
 
 const SERVICE: &str = "BetterSoundCloud";
 
@@ -254,7 +255,7 @@ impl Settings {
     }
 }
 
-/// One keychain item for everything, so macOS asks for access once instead of twice.
+/// Everything that goes to the keychain.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Secrets {
@@ -264,30 +265,20 @@ pub struct Secrets {
     pub relay: Option<String>,
 }
 
-fn entry() -> Result<keyring::Entry, keyring::Error> {
-    keyring::Entry::new(SERVICE, "account")
-}
-
 impl Secrets {
     pub fn load() -> Self {
-        entry()
-            .and_then(|entry| entry.get_password())
-            .ok()
+        keychain::load(SERVICE)
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default()
     }
 
     pub fn save(&self) -> Result<(), String> {
         let json = serde_json::to_string(self).map_err(|error| error.to_string())?;
-        entry()
-            .and_then(|entry| entry.set_password(&json))
-            .map_err(|error| error.to_string())
+        keychain::save(SERVICE, &json)
     }
 
     pub fn clear() {
-        if let Ok(entry) = entry() {
-            entry.delete_credential().ok();
-        }
+        keychain::clear(SERVICE);
     }
 }
 

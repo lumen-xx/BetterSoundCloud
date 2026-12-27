@@ -5,6 +5,7 @@ mod app;
 mod art;
 mod backend;
 mod demo;
+mod keychain;
 mod local;
 mod lyrics;
 mod media;
