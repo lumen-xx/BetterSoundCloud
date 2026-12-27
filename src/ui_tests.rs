@@ -266,9 +266,9 @@ async fn the_waveform_comes_from_the_audio_and_seeks_where_it_is_clicked() {
     drop(app.update(Message::Play(List::Likes, 0)));
     let urn = app.player.queue.current().unwrap().urn.clone();
     let peaks = sc_audio::envelope(&demo::tone(3, 4.0), 100).unwrap();
-    assert!(app.peaks().is_none());
-    drop(app.update(Message::Peaks(urn, Some(peaks.into()))));
-    assert_eq!(app.peaks().unwrap().len(), 100);
+    assert!(app.peaks(&urn).is_none());
+    drop(app.update(Message::Peaks(urn.clone(), Some(peaks.into()))));
+    assert_eq!(app.peaks(&urn).unwrap().len(), 100);
     drop(app.update(Message::SeekDrag(42.0)));
     assert_eq!(app.position(), 42.0);
 }
@@ -566,10 +566,11 @@ async fn songs_loaded_ahead_keep_their_waveform() {
     for other in 0..60 {
         drop(app.update(Message::Peaks(format!("other {other}"), peaks())));
     }
-    assert!(app.peaks().is_some());
+    assert!(app.peaks(&current).is_some());
     let place = app.player.queue.upcoming().nth(1).unwrap().0;
     drop(app.update(Message::Jump(place)));
-    assert!(app.peaks().is_some());
+    let current = &app.player.queue.current().unwrap().urn;
+    assert!(app.peaks(current).is_some());
 }
 
 #[tokio::test]
@@ -764,4 +765,57 @@ async fn after_a_restart_the_last_song_waits_where_it_was_left() {
     };
     drop(app.restore(session, &place(&gone.urn)));
     assert!(app.player.queue.current().is_none());
+}
+
+#[tokio::test]
+async fn a_song_page_plays_from_any_place_on_its_waveform() {
+    let mut app = demo_app();
+    let songs = demo::likes();
+    let (first, other) = (songs[0].clone(), songs[1].clone());
+    drop(app.update(Message::OpenSong(other.clone())));
+    // Dragging shows the place, letting go plays from there.
+    drop(app.update(Message::Aim(other.urn.clone(), 50.0)));
+    assert!(shows(&app, "0:50") && app.player.queue.current().is_none());
+    drop(app.update(Message::Aim(other.urn.clone(), 70.0)));
+    drop(app.update(Message::AimEnd));
+    assert!(app.player.is_current(&other.urn));
+    assert_eq!((app.player.phase, app.position()), (Phase::Loading, 70.0));
+    // Another song's page doesn't touch what plays until it is used.
+    drop(app.update(Message::OpenSong(first.clone())));
+    assert!(app.player.is_current(&other.urn));
+    drop(app.update(Message::PlayAt(first.urn.clone(), 12.0)));
+    assert!(app.player.is_current(&first.urn));
+    assert_eq!(app.position(), 12.0);
+}
+
+#[tokio::test]
+async fn a_picture_on_the_waveform_plays_from_its_comment() {
+    let mut app = demo_app();
+    let track = demo::likes()[1].clone();
+    let urn = track.urn.clone();
+    drop(app.update(Message::OpenSong(track.clone())));
+    let page = Batch {
+        collection: demo::comments(),
+        next_href: None,
+        refreshing: false,
+    };
+    drop(app.update(Message::Comments(urn.clone(), Ok(page))));
+    drop(app.update(Message::Shape(track.clone(), Some([0.5; 80].into()))));
+    assert!(app.peaks(&urn).is_some());
+    app.now += std::time::Duration::from_secs(1);
+    let along = 131_000.0 / track.duration as f32;
+    // The second comment is about 2:11. Its picture is on the lower half of the wave,
+    // which is 748 wide in the simulator's window.
+    let hit = [360.0, 368.0, 376.0, 384.0, 392.0].into_iter().any(|y| {
+        let mut ui = ui(&app);
+        ui.point_at(iced::Point::new(238.0 + 748.0 * along, y));
+        ui.simulate(iced_test::simulator::click());
+        let mut messages = ui.into_messages();
+        messages.any(|one| matches!(one, Message::PlayAt(_, at) if at == 131.0))
+    });
+    assert!(hit);
+    // Leaving the page forgets which one was under the mouse.
+    drop(app.update(Message::Point(Some(1))));
+    drop(app.update(Message::Go(Page::Likes)));
+    assert_eq!(app.pointed, None);
 }

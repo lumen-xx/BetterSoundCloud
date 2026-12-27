@@ -7,7 +7,7 @@ use iced::{Task, window};
 use crate::app::{App, Find, List, Message, Page, Panel, Popup};
 use crate::store::{Accent, Backdrop, Scene};
 
-const SHOTS: [&str; 43] = [
+const SHOTS: [&str; 44] = [
     "discover",
     "likes",
     "menu",
@@ -24,6 +24,7 @@ const SHOTS: [&str; 43] = [
     "albums",
     "playlists-found",
     "song",
+    "song-sound",
     "song-comments",
     "tile-menu",
     "accent-blue",
@@ -117,6 +118,7 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
             let track = crate::demo::likes()[0].clone();
             app.update(Message::OpenSong(track))
         }
+        "song-sound" => app.update(Message::Point(Some(1))),
         "song-comments" => app.update(Message::ScrollTo(420.0)),
         "tile-menu" => {
             let go = app.update(Message::Go(Page::Discover));

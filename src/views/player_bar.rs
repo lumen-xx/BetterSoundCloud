@@ -183,8 +183,12 @@ pub fn controls(app: &App, size: f32) -> Element<'_, Message> {
 /// The song itself as the seek bar.
 pub fn waveform(app: &App, color: Color, detailed: bool, height: f32) -> Element<'_, Message> {
     let loaded = app.player.is_shown();
+    let current = app.player.queue.current();
     Waveform {
-        peaks: app.peaks().filter(|_| loaded).cloned(),
+        peaks: current
+            .filter(|_| loaded)
+            .and_then(|track| app.peaks(&track.urn))
+            .cloned(),
         position: app.position(),
         duration: if loaded { app.player.duration } else { 0.0 },
         color,

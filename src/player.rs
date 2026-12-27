@@ -191,6 +191,11 @@ impl Player {
         }
     }
 
+    /// Lets a song begin at this second when it starts next.
+    pub fn begin_at(&mut self, track: &Track, seconds: f64) {
+        self.resume = Some((track.urn.clone(), seconds.max(0.0)));
+    }
+
     /// Whether there is a song on the timeline.
     pub fn is_shown(&self) -> bool {
         self.phase != Phase::Idle || self.resume.is_some()

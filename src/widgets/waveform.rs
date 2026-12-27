@@ -299,6 +299,40 @@ impl<M: Clone> canvas::Program<M> for Waveform<'_, M> {
     }
 }
 
+/// SoundCloud has the shape of most songs ready: some 1800 heights as JSON next to a picture.
+pub async fn ready_made(http: reqwest::Client, url: String) -> Option<Peaks> {
+    let answer = http.get(address(&url)?).send().await.ok()?;
+    let body = answer.error_for_status().ok()?.bytes().await.ok()?;
+    heights(&body)
+}
+
+/// Only SoundCloud's own servers are asked.
+fn address(url: &str) -> Option<reqwest::Url> {
+    let mut url = reqwest::Url::parse(url).ok()?;
+    let host = url.host_str()?;
+    if url.scheme() != "https" || !(host == "sndcdn.com" || host.ends_with(".sndcdn.com")) {
+        return None;
+    }
+    if let Some(name) = url.path().strip_suffix(".png") {
+        let path = format!("{name}.json");
+        url.set_path(&path);
+    }
+    Some(url)
+}
+
+fn heights(body: &[u8]) -> Option<Peaks> {
+    #[derive(serde::Deserialize)]
+    struct Ready {
+        samples: Vec<f32>,
+    }
+    let samples = serde_json::from_slice::<Ready>(body).ok()?.samples;
+    let highest = samples.iter().copied().fold(0.0, f32::max);
+    (highest > 0.0).then(|| {
+        let share = |height: &f32| (height / highest).clamp(0.0, 1.0);
+        samples.iter().map(share).collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,5 +365,20 @@ mod tests {
         assert!((state.level(10, 50) - 0.5625).abs() < 0.001);
         state.grown = 1.0;
         assert_eq!(state.level(10, 50), 0.125);
+    }
+
+    #[test]
+    fn ready_made_shapes_come_only_from_soundcloud() {
+        let of = |url| address(url).map(String::from);
+        assert_eq!(
+            of("https://wave.sndcdn.com/abc_m.png").as_deref(),
+            Some("https://wave.sndcdn.com/abc_m.json")
+        );
+        assert_eq!(of("https://example.com/abc_m.png"), None);
+        assert_eq!(of("https://evilsndcdn.com/abc_m.png"), None);
+        assert_eq!(of("http://wave.sndcdn.com/abc_m.png"), None);
+        let ready = heights(br#"{"width":4,"height":140,"samples":[0,35,70,14]}"#).unwrap();
+        assert_eq!(*ready, [0.0, 0.5, 1.0, 0.2]);
+        assert!(heights(br#"{"samples":[]}"#).is_none() && heights(b"no").is_none());
     }
 }

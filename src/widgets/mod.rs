@@ -8,6 +8,7 @@ pub mod controls;
 pub mod drag;
 pub mod fitted;
 pub mod frost;
+pub mod moments;
 pub mod motion;
 pub mod rail;
 pub mod waveform;

@@ -23,6 +23,14 @@ pub struct Fitted {
     color: Color,
     font: Font,
     runs: bool,
+    /// Only as wide as its text.
+    hugs: bool,
+}
+
+impl Fitted {
+    pub fn hugging(self) -> Self {
+        Self { hugs: true, ..self }
+    }
 }
 
 /// Cut with "…" when it is too long.
@@ -33,6 +41,7 @@ pub fn shortened(content: String, size: f32, color: Color, font: Font) -> Fitted
         color,
         font,
         runs: false,
+        hugs: false,
     }
 }
 
@@ -112,7 +121,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Fitted {
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(Fill, Shrink)
+        Size::new(if self.hugs { Shrink } else { Fill }, Shrink)
     }
 
     fn layout(
@@ -143,6 +152,10 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Fitted {
             state.size = self.size;
             state.width = width;
         }
+        let width = match self.hugs {
+            true => state.paragraph.min_width().min(width),
+            false => width,
+        };
         layout::Node::new(Size::new(width, state.paragraph.min_height()))
     }
 

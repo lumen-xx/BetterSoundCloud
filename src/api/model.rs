@@ -101,6 +101,8 @@ pub struct Track {
     #[serde(deserialize_with = "nullable")]
     pub permalink_url: String,
     pub playback_count: Option<u64>,
+    /// A picture of the song's loudness.
+    pub waveform_url: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub user: User,
     #[serde(deserialize_with = "nullable")]

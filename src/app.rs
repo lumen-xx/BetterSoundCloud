@@ -26,8 +26,7 @@ use crate::store::{self, Accent, Backdrop, Equalizer, Scene, Secrets, Settings};
 use crate::theme;
 use crate::updater::{self, Update};
 use crate::widgets::rail::Reach;
-use crate::widgets::waveform::Peaks;
-use crate::widgets::waveform::Peek;
+use crate::widgets::waveform::{self, Peaks, Peek};
 use crate::{demo, local};
 
 pub const SEARCH: &str = "search";
@@ -295,6 +294,15 @@ pub enum Message {
     LyricsReady(String, Lyrics),
     Artwork(art::Key, Option<Art>),
     Peaks(String, Option<Peaks>),
+    /// SoundCloud's own waveform of a song, or none.
+    Shape(Track, Option<Peaks>),
+    /// The waveform of a song that isn't playing is dragged, then let go.
+    Aim(String, f64),
+    AimEnd,
+    /// Plays a song from this second.
+    PlayAt(String, f64),
+    /// The mouse is on a comment's picture along the waveform.
+    Point(Option<usize>),
 
     Like(Track),
     LikeDone(Track, bool, Result<(), Error>),
@@ -428,6 +436,10 @@ pub struct App {
     pub scene_from: Scene,
     pub scene_fade: Animation<bool>,
     peaks: Vec<(String, Peaks)>,
+    /// Songs whose waveform is on its way.
+    shaping: HashSet<String>,
+    pub aimed: Option<(String, f64)>,
+    pub pointed: Option<usize>,
     /// The cover being faded out, and how far that is.
     pub previous_art: Option<Art>,
     pub art_fade: Animation<bool>,
@@ -522,6 +534,9 @@ impl App {
             scene_from: settings.scene,
             scene_fade: motion(true, 900),
             peaks: Vec::new(),
+            shaping: HashSet::new(),
+            aimed: None,
+            pointed: None,
             key_form: false,
             settings,
             credentials: secrets.credentials.clone().unwrap_or_default(),
@@ -690,9 +705,8 @@ impl App {
             .get(self.player.queue.current()?.artwork(), art::Size::Large)
     }
 
-    /// The waveform of the current song, once it is worked out.
-    pub fn peaks(&self) -> Option<&Peaks> {
-        let urn = &self.player.queue.current()?.urn;
+    /// The waveform of a song, once it is known.
+    pub fn peaks(&self, urn: &str) -> Option<&Peaks> {
         self.peaks
             .iter()
             .find_map(|(of, peaks)| (of == urn).then_some(peaks))
@@ -712,6 +726,8 @@ impl App {
     }
 
     fn go(&mut self, page: Page) -> Task<Message> {
+        self.pointed = None;
+        self.aimed = None;
         if self.page == page {
             return self.arrive();
         }
@@ -918,6 +934,12 @@ impl App {
         }
         self.loading_comments = false;
         let art = song.track().artwork().map(str::to_owned);
+        let track = song.track().clone();
+        // Lists may leave it out; then it comes with the song's details.
+        let shape = match track.waveform_url {
+            Some(_) => self.shape(track),
+            None => Task::none(),
+        };
         let backend = || self.backend.clone();
         let (info, similar, comments) = (urn.clone(), urn.clone(), urn.clone());
         let load = [
@@ -932,7 +954,20 @@ impl App {
             }),
         ];
         let art = self.artwork([art], art::Size::Large);
-        Task::batch(load.into_iter().chain([art]))
+        Task::batch(load.into_iter().chain([art, shape]))
+    }
+
+    /// Gets the waveform of a song, from SoundCloud or else from its audio.
+    fn shape(&mut self, track: Track) -> Task<Message> {
+        if self.peaks(&track.urn).is_some() || !self.shaping.insert(track.urn.clone()) {
+            return Task::none();
+        }
+        let http = self.http.clone();
+        let url = track.waveform_url.clone();
+        Task::perform(
+            async move { waveform::ready_made(http, url?).await },
+            move |peaks| Message::Shape(track.clone(), peaks),
+        )
     }
 
     fn faces(&mut self, comments: &[Comment]) -> Task<Message> {
@@ -1907,6 +1942,8 @@ impl App {
                             Remote::Failed(error.to_string())
                         }
                     };
+                    let track = song.list[0].clone();
+                    return self.shape(track);
                 }
             }
             Message::SongSimilar(urn, result) => {
@@ -2305,10 +2342,43 @@ impl App {
                 }
                 self.gallery.insert(key, art);
             }
+            Message::Shape(track, peaks) => {
+                self.shaping.remove(&track.urn);
+                if peaks.is_some() {
+                    return self.update(Message::Peaks(track.urn, peaks));
+                }
+                if !track.is_blocked() && self.peaks(&track.urn).is_none() {
+                    return self.fetch(track);
+                }
+            }
+            Message::Aim(urn, seconds) => self.aimed = Some((urn, seconds)),
+            Message::AimEnd => {
+                if let Some((urn, seconds)) = self.aimed.take() {
+                    return self.update(Message::PlayAt(urn, seconds));
+                }
+            }
+            Message::PlayAt(urn, seconds) => {
+                if self.player.is_shown() && self.player.is_current(&urn) {
+                    self.seek(seconds);
+                    return Task::none();
+                }
+                let list = List::Song(urn);
+                if let Some(track) = self.list(&list).first().cloned() {
+                    if !track.is_blocked() {
+                        self.player.begin_at(&track, seconds);
+                    }
+                    return self.play(&list, 0);
+                }
+            }
+            Message::Point(comment) => self.pointed = comment,
             Message::Peaks(urn, peaks) => {
-                // The current song and the ones loaded ahead always keep theirs.
+                if self.peaks(&urn).is_some() {
+                    return Task::none();
+                }
+                // The current song, the ones loaded ahead and the open one always keep theirs.
                 if self.peaks.len() > 30 {
-                    let old = |(of, _): &(String, Peaks)| !self.player.is_near(of);
+                    let open = |of: &str| matches!(&self.page, Page::Song(urn) if urn == of);
+                    let old = |(of, _): &(String, Peaks)| !self.player.is_near(of) && !open(of);
                     if let Some(old) = self.peaks.iter().position(old) {
                         self.peaks.remove(old);
                     }

@@ -2,16 +2,19 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use iced::widget::{Column, button, column, container, image, row, space};
-use iced::{Alignment, ContentFit, Element, Fill};
+use iced::widget::{Column, button, column, container, image, row, space, stack};
+use iced::{Alignment, ContentFit, Element, Fill, Length};
 use lucide_icons::Icon;
 
-use super::{notice, padded, pages, rows};
+use super::{notice, padded, pages, player_bar, rows};
 use crate::api::model::{Comment, Details};
 use crate::app::{App, List, Message, Popup, Remote, Song};
 use crate::art::Size;
 use crate::player::Phase;
 use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, sides, strong};
+use crate::widgets::fitted;
+use crate::widgets::moments::{Moment, Moments};
+use crate::widgets::waveform::Waveform;
 
 const COVER: f32 = 190.0;
 /// Longer texts are cut until they are opened.
@@ -42,6 +45,7 @@ pub fn view<'a>(app: &'a App, urn: &'a str) -> Element<'a, Message> {
     });
     let content = column![
         head(app, song, details),
+        sound(app, song),
         details.and_then(|details| about(song, details)),
         similar,
         comments(app, song, details),
@@ -117,6 +121,128 @@ fn head<'a>(app: &'a App, song: &'a Song, details: Option<&'a Details>) -> Eleme
     ]
     .spacing(26)
     .align_y(Alignment::Center)
+    .into()
+}
+
+/// The whole song as a waveform with its comments, to move through it or start anywhere.
+fn sound<'a>(app: &'a App, song: &'a Song) -> Option<Element<'a, Message>> {
+    const HEIGHT: f32 = 104.0;
+    /// Where the lower half of the wave begins, and the pictures with it.
+    const FACES: f32 = HEIGHT * 0.64 + 3.0;
+    let track = song.track();
+    let urn = &track.urn;
+    let current = app.player.is_shown() && app.player.is_current(urn);
+    let length = match current {
+        true => app.player.duration,
+        false => track.duration as f64 / 1000.0,
+    };
+    if length <= 0.0 {
+        return None;
+    }
+    let position = match (&app.aimed, current) {
+        (_, true) => app.position(),
+        (Some((aimed, seconds)), _) if aimed == urn => *seconds,
+        _ => 0.0,
+    };
+    let wave = if current {
+        player_bar::waveform(app, theme::accent(), true, HEIGHT)
+    } else {
+        let aim = urn.clone();
+        Waveform {
+            peaks: app.peaks(urn).cloned(),
+            position,
+            duration: length,
+            color: theme::accent(),
+            detailed: true,
+            drag: Box::new(move |seconds| Message::Aim(aim.clone(), seconds)),
+            release: Message::AimEnd,
+            peek: None,
+        }
+        .view(HEIGHT)
+    };
+    let comments: &[Comment] = song.comments.ready().map_or(&[], Vec::as_slice);
+    let second = |comment: &Comment| {
+        let at = comment.timestamp? as f64 / 1000.0;
+        (at <= length).then_some(at)
+    };
+    let mut timed: Vec<(f64, usize)> = comments
+        .iter()
+        .enumerate()
+        .filter_map(|(index, comment)| Some((second(comment)?, index)))
+        .collect();
+    timed.sort_by(|one, other| one.0.total_cmp(&other.0));
+    // The one under the mouse, or the one about what is heard right now.
+    let heard = || {
+        let last = timed.iter().rev().find(|(at, _)| *at <= position)?;
+        (current && position - last.0 < 5.0).then_some(last.1)
+    };
+    let shown = app.pointed.or_else(heard);
+    let said = shown.and_then(|index| {
+        let comment = comments.get(index)?;
+        Some(remark(comment, (second(comment)? / length) as f32))
+    });
+    let (to, seconds): (_, Vec<_>) = (urn.clone(), comments.iter().map(second).collect());
+    let faces = Moments {
+        all: timed
+            .iter()
+            .map(|&(at, index)| Moment {
+                index,
+                along: (at / length) as f32,
+                face: app
+                    .gallery
+                    .get(comments[index].user.avatar_url.as_deref(), Size::Small)
+                    .map(|art| art.cover.clone()),
+            })
+            .collect(),
+        shown,
+        point: Box::new(Message::Point),
+        press: Box::new(move |index| {
+            let at = seconds.get(index).copied().flatten();
+            Message::PlayAt(to.clone(), at.unwrap_or_default())
+        }),
+    }
+    .view();
+    let time = |seconds| container(label(rows::time(seconds), 11.0, MUTED)).width(44);
+    let below = row![
+        time(position),
+        container(said).width(Fill),
+        time(length).align_right(44),
+    ]
+    .height(18)
+    .align_y(Alignment::Center);
+    let faces = container(faces).padding(iced::Padding::ZERO.top(FACES));
+    Some(column![stack![wave, faces], below].spacing(6).into())
+}
+
+/// A comment in one line, near its place along the song.
+fn remark(comment: &Comment, along: f32) -> Element<'_, Message> {
+    let body = comment
+        .body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = row![
+        strong(comment.user.username.as_str(), 12.0),
+        fitted::shortened(body, 12.0, MUTED, theme::FONT).hugging(),
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center);
+    let before = ((along * 1000.0) as u16).clamp(1, 999);
+    let (before, after) = (
+        Length::FillPortion(before),
+        Length::FillPortion(1000 - before),
+    );
+    // Runs towards the side with more room.
+    match along < 0.5 {
+        true => row![
+            space::horizontal().width(before),
+            container(text).width(after)
+        ],
+        false => row![
+            container(text).align_right(before),
+            space::horizontal().width(after)
+        ],
+    }
     .into()
 }
 
