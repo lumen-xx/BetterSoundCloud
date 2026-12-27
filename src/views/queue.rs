@@ -15,6 +15,7 @@ pub const WIDTH: f32 = 272.0;
 const HEAD: f32 = 50.0;
 const ROW: f32 = 50.0;
 const PAD: f32 = 10.0;
+const COVER: f32 = 36.0;
 
 /// The list beside the pages and the one in the big player scroll on their own.
 pub fn id(big: bool) -> Id {
@@ -145,7 +146,7 @@ fn song<'a>(app: &'a App, track: &'a Track, place: usize) -> Element<'a, Message
     let held = matches!(&app.dragged, Some(drag) if drag.from == Some(place));
     let (title, artist) = if held { (FAINT, FAINT) } else { (TEXT, MUTED) };
     let content = row![
-        rows::cover(app, track.artwork(), 36.0, 4.0),
+        rows::cover(app, track.artwork(), COVER, 4.0),
         column![
             line(track.title.as_str(), 13.0, title),
             line(track.artist(), 11.5, artist)
@@ -156,10 +157,11 @@ fn song<'a>(app: &'a App, track: &'a Track, place: usize) -> Element<'a, Message
     .align_y(Alignment::Center);
     let song = button(content)
         .on_press(Message::Jump(place))
+        // A button puts its content at the top, so the room above it centres the song.
         .padding(Padding {
             left: 8.0,
             right: 34.0,
-            ..Padding::ZERO
+            ..Padding::from((ROW - COVER) / 2.0)
         })
         .width(Fill)
         .height(ROW)

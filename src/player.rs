@@ -168,15 +168,19 @@ impl Player {
 
     /// Keeps only audio that may be needed soon.
     pub fn trim(&mut self) {
-        let keep: Vec<String> = self
-            .queue
-            .current()
-            .into_iter()
-            .cloned()
-            .chain(self.queue.ahead(AHEAD))
-            .map(|track| track.urn)
-            .collect();
+        let keep = self.near();
         self.ready.retain(|urn, _| keep.contains(urn));
+    }
+
+    /// The current track and the next few.
+    fn near(&self) -> Vec<String> {
+        let current = self.queue.current().into_iter().cloned();
+        let near = current.chain(self.queue.ahead(AHEAD));
+        near.map(|track| track.urn).collect()
+    }
+
+    pub fn is_near(&self, urn: &str) -> bool {
+        self.near().iter().any(|near| near == urn)
     }
 
     /// The first of the next tracks that isn't here yet, unless one is on its way: they come one

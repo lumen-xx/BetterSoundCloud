@@ -1998,9 +1998,12 @@ impl App {
                 self.gallery.insert(key, art);
             }
             Message::Peaks(urn, peaks) => {
-                // The last few are enough: the current song, the next, and one step back.
-                if self.peaks.len() > 3 {
-                    self.peaks.remove(0);
+                // The current song and the ones loaded ahead always keep theirs.
+                if self.peaks.len() > 30 {
+                    let old = |(of, _): &(String, Peaks)| !self.player.is_near(of);
+                    if let Some(old) = self.peaks.iter().position(old) {
+                        self.peaks.remove(old);
+                    }
                 }
                 self.peaks.extend(peaks.map(|peaks| (urn, peaks)));
             }

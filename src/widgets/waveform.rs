@@ -36,9 +36,13 @@ pub struct Peek {
 }
 
 pub struct State {
-    /// Identifies the song the bars have grown for.
-    song: usize,
+    /// The shape on show, and the one it comes from: a new song reshapes the bars in place.
+    shown: Option<Peaks>,
+    before: Option<Peaks>,
     grown: f32,
+    /// Seconds without a shape for the song, and how far the bars have settled into a ripple.
+    waited: f32,
+    ripple: f32,
     hover: f32,
     dragging: bool,
     peeking: bool,
@@ -49,8 +53,11 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            song: 0,
+            shown: None,
+            before: None,
             grown: 0.0,
+            waited: 0.0,
+            ripple: 0.0,
             hover: 0.0,
             dragging: false,
             peeking: false,
@@ -71,11 +78,33 @@ impl<'a, M: Clone + 'a> Waveform<'a, M> {
     fn seconds(&self, x: f32, bounds: Rectangle) -> f64 {
         f64::from(((x - bounds.x) / bounds.width.max(1.0)).clamp(0.0, 1.0)) * self.duration
     }
+}
 
-    fn song(&self) -> usize {
-        self.peaks
+impl State {
+    /// Takes over the shape of another song. Until it is known, the old one stays.
+    fn follow(&mut self, peaks: Option<&Peaks>) {
+        let Some(peaks) = peaks else { return };
+        if !self
+            .shown
             .as_ref()
-            .map_or(0, |peaks| peaks.as_ptr() as usize)
+            .is_some_and(|shown| Arc::ptr_eq(shown, peaks))
+        {
+            self.before = self.shown.replace(peaks.clone());
+            self.grown = 0.0;
+        }
+    }
+
+    /// How tall a bar is, from 0 to 1.
+    fn level(&self, index: usize, count: usize) -> f32 {
+        let of = |peaks: &Option<Peaks>| {
+            let peaks = peaks.as_ref().filter(|peaks| !peaks.is_empty());
+            peaks.map_or(0.0, |peaks| bar(peaks, index, count).powf(1.5))
+        };
+        let before = of(&self.before);
+        let shape = before + (of(&self.shown) - before) * self.grown;
+        let along = index as f32 / count as f32;
+        let ripple = 0.10 + 0.07 * (self.time * 4.0 - along * 9.0).sin();
+        shape + (ripple - shape) * self.ripple
     }
 }
 
@@ -100,10 +129,7 @@ impl<M: Clone> canvas::Program<M> for Waveform<'_, M> {
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<M>> {
         let usable = self.duration > 0.0;
-        if state.song != self.song() {
-            state.song = self.song();
-            state.grown = 0.0;
-        }
+        state.follow(self.peaks.as_ref());
         match event {
             Event::Window(window::Event::RedrawRequested(now)) => {
                 let elapsed = now
@@ -115,8 +141,13 @@ impl<M: Clone> canvas::Program<M> for Waveform<'_, M> {
                 let over = f32::from(usable && (state.dragging || cursor.is_over(bounds)));
                 let hovering = ease(&mut state.hover, over, 14.0, elapsed);
                 let waiting = usable && self.peaks.is_none();
-                let growing = self.peaks.is_some() && ease(&mut state.grown, 1.0, 5.0, elapsed);
-                (hovering || growing || waiting).then(canvas::Action::request_redraw)
+                let growing = ease(&mut state.grown, 1.0, 11.0, elapsed);
+                // Short waits don't show at all.
+                state.waited = if waiting { state.waited + elapsed } else { 0.0 };
+                let still = state.shown.is_none() || state.waited > 0.7;
+                let ripple = f32::from(waiting && still);
+                let settling = ease(&mut state.ripple, ripple, 9.0, elapsed);
+                (hovering || growing || waiting || settling).then(canvas::Action::request_redraw)
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerPressed { .. })
@@ -190,14 +221,10 @@ impl<M: Clone> canvas::Program<M> for Waveform<'_, M> {
         for index in 0..count {
             let x = index as f32 * pitch;
             let middle = (x + width / 2.0) / bounds.width;
-            let level = match &self.peaks {
-                Some(peaks) if !peaks.is_empty() => {
-                    // The bars rise from left to right when the song arrives.
-                    let grown = (state.grown * 1.6 - middle * 0.6).clamp(0.0, 1.0);
-                    bar(peaks, index, count).powf(1.5) * grown
-                }
-                _ if self.duration > 0.0 => 0.10 + 0.07 * (state.time * 4.0 - middle * 9.0).sin(),
-                _ => 0.0,
+            let level = if self.duration > 0.0 {
+                state.level(index, count)
+            } else {
+                0.0
             };
             let between = pointer.is_some_and(|pointer| {
                 let center = middle * bounds.width;
@@ -286,5 +313,23 @@ mod tests {
         assert_eq!(bar(&peaks, 0, 10), 0.1);
         assert_eq!(bar(&[0.5], 7, 10), 0.5);
         assert_eq!(bar(&[], 0, 10), 0.0);
+    }
+    #[test]
+    fn another_song_reshapes_the_bars_without_dropping_them() {
+        let (loud, quiet): (Peaks, Peaks) = (vec![1.0; 50].into(), vec![0.25; 50].into());
+        let mut state = State::default();
+        state.follow(Some(&loud));
+        state.grown = 1.0;
+        // Still loading, then there: at first nothing moves.
+        state.follow(None);
+        assert_eq!(state.level(10, 50), 1.0);
+        state.follow(Some(&quiet));
+        assert_eq!(state.level(10, 50), 1.0);
+        // The same song again doesn't start over.
+        state.grown = 0.5;
+        state.follow(Some(&quiet));
+        assert!((state.level(10, 50) - 0.5625).abs() < 0.001);
+        state.grown = 1.0;
+        assert_eq!(state.level(10, 50), 0.125);
     }
 }

@@ -525,3 +525,28 @@ async fn search_has_tabs_for_playlists_and_albums() {
     app.find = crate::app::Find::Playlists;
     assert!(shows(&app, "Focus") && !shows(&app, "Late night"));
 }
+
+#[tokio::test]
+async fn songs_loaded_ahead_keep_their_waveform() {
+    let mut app = demo_app();
+    drop(app.update(Message::Play(List::Likes, 0)));
+    let peaks = || Some(vec![0.5; 4].into());
+    let near: Vec<String> = app
+        .player
+        .queue
+        .ahead(3)
+        .into_iter()
+        .map(|t| t.urn)
+        .collect();
+    let current = app.player.queue.current().unwrap().urn.clone();
+    for urn in near.iter().chain([&current]) {
+        drop(app.update(Message::Peaks(urn.clone(), peaks())));
+    }
+    for other in 0..60 {
+        drop(app.update(Message::Peaks(format!("other {other}"), peaks())));
+    }
+    assert!(app.peaks().is_some());
+    let place = app.player.queue.upcoming().nth(1).unwrap().0;
+    drop(app.update(Message::Jump(place)));
+    assert!(app.peaks().is_some());
+}
