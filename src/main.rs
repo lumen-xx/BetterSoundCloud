@@ -82,6 +82,8 @@ fn main() -> iced::Result {
         // macOS takes it from the app bundle.
         icon: window::icon::from_file_data(include_bytes!("../assets/icon.png"), None).ok(),
         platform_specific,
+        // On macOS closing only hides the window.
+        exit_on_close_request: !cfg!(target_os = "macos"),
         transparent: views::GLASS,
         blur: views::GLASS,
         ..window::Settings::default()

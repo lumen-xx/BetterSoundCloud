@@ -10,8 +10,8 @@ use iced::{
 use super::ease;
 use crate::theme;
 
-const KNOB: Size = Size::new(24.0, 16.0);
-const TRACK: f32 = 5.0;
+const KNOB: Size = Size::new(16.0, 11.0);
+const TRACK: f32 = 4.0;
 
 fn capsule(frame: &mut canvas::Frame, center: Point, size: Size, color: Color) {
     frame.fill(
@@ -198,7 +198,7 @@ impl<M: Clone> canvas::Program<M> for Slider<'_, M> {
             }
         }
         let size = Size::new(
-            KNOB.width + state.pressed * 3.0,
+            KNOB.width + state.pressed * 2.0,
             KNOB.height + state.pressed * 2.0,
         );
         knob(&mut frame, Point::new(x, middle), size, Color::WHITE);
@@ -275,7 +275,7 @@ impl<M: Clone> canvas::Program<M> for Switch<M> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let on = state.shown.unwrap_or(f32::from(self.on));
         let middle = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        let color = theme::blend(theme::white(0.18), theme::ACCENT, on);
+        let color = theme::blend(theme::white(0.18), theme::accent(), on);
         capsule(&mut frame, middle, bounds.size(), color);
         let size = Size::new(24.0, bounds.height - 4.0);
         let reach = bounds.width - size.width - 4.0;
@@ -356,7 +356,7 @@ impl<M> canvas::Program<M> for Dancing {
                 Stroke::default()
                     .with_width(unit)
                     .with_line_cap(canvas::LineCap::Round)
-                    .with_color(theme::ACCENT),
+                    .with_color(theme::accent()),
             );
         }
         vec![frame.into_geometry()]
@@ -420,7 +420,7 @@ impl<M> canvas::Program<M> for PlayOverlay {
         let size = if large { 8.0 } else { 7.0 };
         let color = if large {
             let disc = Path::circle(middle, 22.0);
-            frame.fill(&disc, theme::with_alpha(theme::ACCENT, shown));
+            frame.fill(&disc, theme::with_alpha(theme::accent(), shown));
             theme::with_alpha(theme::ON_ACCENT, shown)
         } else {
             theme::white(shown)
@@ -447,10 +447,11 @@ impl<M> canvas::Program<M> for PlayOverlay {
 /// Filled when liked, an outline when not.
 struct Heart {
     liked: bool,
+    color: Color,
 }
 
-pub fn heart_shape<'a, M: 'a>(size: f32, liked: bool) -> Element<'a, M> {
-    canvas::Canvas::new(Heart { liked })
+pub fn heart_shape<'a, M: 'a>(size: f32, liked: bool, color: Color) -> Element<'a, M> {
+    canvas::Canvas::new(Heart { liked, color })
         .width(size)
         .height(size)
         .into()
@@ -498,15 +499,54 @@ impl<M> canvas::Program<M> for Heart {
             path.bezier_curve_to(at(22.0, 13.5), at(15.0, 18.0), at(12.0, 20.5));
             path.close();
         });
-        frame.fill(&heart, theme::with_alpha(theme::ACCENT, filled));
+        frame.fill(&heart, theme::with_alpha(self.color, filled));
         frame.stroke(
             &heart,
             Stroke::default()
                 .with_width(bounds.width / 12.0)
                 .with_line_join(canvas::LineJoin::Round)
-                .with_color(theme::blend(theme::FAINT, theme::ACCENT, filled)),
+                .with_color(theme::blend(theme::FAINT, self.color, filled)),
         );
         vec![frame.into_geometry()]
+    }
+}
+
+/// Reports where the mouse is pressed and leaves the press to what lies below.
+struct Presses<F>(F);
+
+pub fn presses<'a, M: 'a>(message: impl Fn(Point) -> M + 'a) -> Element<'a, M> {
+    canvas::Canvas::new(Presses(message))
+        .width(iced::Fill)
+        .height(iced::Fill)
+        .into()
+}
+
+impl<M, F: Fn(Point) -> M> canvas::Program<M> for Presses<F> {
+    type State = ();
+
+    fn update(
+        &self,
+        (): &mut (),
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<M>> {
+        let Event::Mouse(mouse::Event::ButtonPressed(_)) = event else {
+            return None;
+        };
+        let at = cursor.position_in(bounds)?;
+        Some(canvas::Action::publish((self.0)(at)))
+    }
+
+    fn draw(
+        &self,
+        (): &(),
+        _: &Renderer,
+        _: &Theme,
+        _: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        Vec::new()
     }
 }
 

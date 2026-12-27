@@ -6,7 +6,7 @@ use super::rows;
 use crate::app::{App, Message, Panel};
 use crate::player::Phase;
 use crate::queue::Repeat;
-use crate::theme::{self, ACCENT, FAINT, MUTED, TEXT, icon, icon_button, label, line, sides};
+use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, line, sides};
 use crate::widgets::controls;
 use crate::widgets::waveform::Waveform;
 
@@ -24,13 +24,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
             };
             let song = |lit: bool| {
                 let edge = 32.0;
-                let shine = container(space()).width(edge).height(edge).style(move |_| {
-                    let mut style = theme::filled(theme::white(if lit { 0.14 } else { 0.0 }), 4.0);
-                    if lit {
-                        style.border = theme::border(1.5, ACCENT, 4.0);
-                    }
-                    style
-                });
+                let shine = container(space())
+                    .width(edge)
+                    .height(edge)
+                    .style(move |_| theme::filled(theme::white(if lit { 0.14 } else { 0.0 }), 4.0));
                 let (title, name) = if lit {
                     (Color::WHITE, TEXT)
                 } else {
@@ -53,11 +50,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
             };
             row![
                 // Lights up the cover and the text, without a background.
-                button(hover(song(false), song(true)))
-                    .on_press(Message::ToggleNowPlaying)
-                    .padding(4)
-                    .width(Fill)
-                    .style(|_, _| button::Style::default()),
+                rows::with_menu(
+                    button(hover(song(false), song(true)))
+                        .on_press(Message::ToggleNowPlaying)
+                        .padding(4)
+                        .width(Fill)
+                        .style(|_, _| button::Style::default()),
+                    track
+                ),
                 rows::heart(app, track, 13.0),
             ]
             .spacing(2)
@@ -70,11 +70,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
 
     let side = row![
-        icon_button(Icon::MicVocal, 14.0, MUTED)
-            .on_press_maybe(track.map(|_| Message::ShowPanel(Panel::Lyrics))),
         icon_button(Icon::ListMusic, 14.0, MUTED)
             .on_press_maybe(track.map(|_| Message::ShowPanel(Panel::Queue))),
-        volume(app, 70.0),
+        volume(app, (app.size.width * 0.1).clamp(80.0, 130.0)),
     ]
     .spacing(0)
     .align_y(Alignment::Center);
@@ -82,8 +80,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     container(
         row![
             controls(app, 12.5),
-            container(song).width(iced::FillPortion(2)),
-            container(timeline(app)).width(iced::FillPortion(3)),
+            container(song).width((app.size.width * 0.145).clamp(130.0, 190.0)),
+            container(timeline(app)).width(Fill),
             side,
         ]
         .spacing(12)
@@ -113,7 +111,7 @@ pub fn volume(app: &App, width: f32) -> Element<'_, Message> {
             app.settings.volume,
             0.01,
             false,
-            theme::white(0.85),
+            theme::with_alpha(super::accent(app), 0.9),
             width,
             Message::Volume,
             Some(Message::VolumeEnd),
@@ -128,7 +126,13 @@ pub fn controls(app: &App, size: f32) -> Element<'_, Message> {
     let playing =
         matches!(app.player.phase, Phase::Playing | Phase::Loading) && !app.player.is_paused();
     let queue = &app.player.queue;
-    let tone = |on: bool| if on { ACCENT } else { theme::white(0.6) };
+    let tone = |on: bool| {
+        if on {
+            super::accent(app)
+        } else {
+            theme::white(0.6)
+        }
+    };
     let repeat = if queue.repeat == Repeat::One {
         Icon::Repeat1
     } else {
@@ -177,7 +181,7 @@ pub fn waveform(app: &App, color: Color, detailed: bool, height: f32) -> Element
 fn timeline(app: &App) -> Element<'_, Message> {
     row![
         container(label(rows::time(app.position()), 11.0, MUTED)).align_right(34),
-        waveform(app, ACCENT, false, 22.0),
+        waveform(app, theme::accent(), false, 22.0),
         container(label(rows::time(app.player.duration), 11.0, MUTED)).width(34),
     ]
     .spacing(7)

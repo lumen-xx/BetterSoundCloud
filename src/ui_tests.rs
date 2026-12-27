@@ -3,7 +3,7 @@
 use iced_test::simulator::{Simulator, simulator};
 
 use crate::api::Error;
-use crate::api::model::{Access, Page as Batch};
+use crate::api::model::{Access, Page as Batch, Track};
 use crate::app::{App, Launch, List, Message, Page, Popup, Session};
 use crate::player::Phase;
 use crate::{demo, views};
@@ -205,6 +205,8 @@ async fn every_page_and_popup_draws_in_the_smallest_window() {
     }
     drop(app.update(Message::ToggleNowPlaying));
     app.now += std::time::Duration::from_secs(1);
+    assert!(!shows(&app, "Every window is a story"));
+    drop(app.update(Message::ShowPanel(crate::app::Panel::Lyrics)));
     assert!(shows(&app, "Every window is a story"));
 }
 
@@ -226,11 +228,14 @@ async fn clicking_the_big_cover_goes_back_to_the_small_player() {
     drop(app.update(Message::ToggleNowPlaying));
     app.now += std::time::Duration::from_secs(1);
     let mut ui = ui(&app);
-    ui.point_at(iced::Point::new(300.0, 230.0));
+    ui.point_at(iced::Point::new(620.0, 230.0));
     ui.simulate(iced_test::simulator::click());
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(
-        matches!(messages.as_slice(), [Message::ToggleNowPlaying]),
+        matches!(
+            messages.as_slice(),
+            [Message::Pressed(_), Message::ToggleNowPlaying]
+        ),
         "{messages:?}"
     );
 }
@@ -266,4 +271,126 @@ async fn backgrounds_can_be_picked_and_change_with_the_song() {
     drop(app.update(Message::ScenePerSong(true)));
     drop(app.update(Message::Next));
     assert_eq!(app.settings.scene, Scene::Contour);
+}
+
+#[tokio::test]
+async fn right_click_and_the_dots_open_the_same_menu_at_the_mouse() {
+    let mut app = demo_app();
+    drop(app.update(Message::Play(List::Likes, 0)));
+    drop(app.update(Message::Go(Page::Likes)));
+    app.now += std::time::Duration::from_secs(1);
+    let track = app.list(&List::Likes)[3].clone();
+    let messages: Vec<Message> = {
+        let mut ui = ui(&app);
+        ui.click(track.title.as_str()).unwrap();
+        ui.simulate([iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+            iced::mouse::Button::Right,
+        ))]);
+        ui.into_messages().collect()
+    };
+    // The left click played it; the right click tells where, then opens the menu.
+    let [
+        ..,
+        Message::Pressed(at),
+        Message::Popup(Popup::Track(chosen, None)),
+    ] = messages.as_slice()
+    else {
+        panic!("{messages:?}");
+    };
+    assert_eq!(*chosen, track);
+    let at = *at;
+    drop(app.update(Message::Pressed(at)));
+    drop(app.update(Message::Popup(Popup::Track(track.clone(), None))));
+    assert_eq!(app.menu_at, at);
+    click(&mut app, "Add to playlist…");
+    assert!(app.menu_playlists && shows(&app, "Create"));
+    drop(app.update(Message::MenuPlaylists(false)));
+    click(&mut app, "Play next");
+    assert!(app.popup.is_none());
+    assert_eq!(app.player.queue.peek().unwrap().title, track.title);
+}
+
+fn many(from: usize, to: usize) -> Vec<Track> {
+    (from..to)
+        .map(|n| Track {
+            urn: format!("t:{n}"),
+            title: format!("Song {n}"),
+            ..Track::default()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn long_lists_go_on_by_themselves_and_shuffle_covers_all_of_them() {
+    let mut app = demo_app();
+    drop(app.update(Message::Likes(Ok(Batch {
+        collection: many(0, 100),
+        next_href: Some("2".into()),
+    }))));
+    drop(app.update(Message::Go(Page::Likes)));
+    app.now += std::time::Duration::from_secs(1);
+    // Far below, only the rows there exist, and the end asks for more.
+    drop(app.update(Message::Scrolled(100.0 * 57.0 - 400.0)));
+    assert!(shows(&app, "Song 99") && !shows(&app, "Song 3"));
+    assert!(shows(&app, "Loading more…"));
+
+    drop(app.update(Message::PlayAll(List::Likes, true)));
+    // Asked for once, although scrolling and shuffling both want it.
+    drop(app.update(Message::MoreLikes));
+    drop(app.update(Message::LikesMore(Ok(Batch {
+        collection: many(98, 200),
+        next_href: Some("3".into()),
+    }))));
+    drop(app.update(Message::LikesMore(Ok(Batch {
+        collection: many(200, 250),
+        next_href: None,
+    }))));
+    assert_eq!(app.list(&List::Likes).len(), 250);
+    assert_eq!(app.player.queue.upcoming().count(), 249);
+    assert!(!shows(&app, "Loading more…"));
+}
+
+#[tokio::test]
+async fn a_page_that_fails_to_load_waits_for_the_user() {
+    let mut app = demo_app();
+    drop(app.update(Message::Likes(Ok(Batch {
+        collection: many(0, 3),
+        next_href: Some("2".into()),
+    }))));
+    drop(app.update(Message::Go(Page::Likes)));
+    app.now += std::time::Duration::from_secs(1);
+    drop(app.update(Message::MoreLikes));
+    drop(app.update(Message::LikesMore(Err(Error::Status(500)))));
+    click(&mut app, "Try again");
+    assert!(!app.more_failed);
+}
+
+#[tokio::test]
+async fn the_background_is_chosen_in_the_settings() {
+    use crate::store::Backdrop;
+    for (place, backdrop) in Backdrop::ALL.into_iter().enumerate() {
+        assert_eq!(backdrop as usize, place, "the shader counts on this order");
+    }
+    let mut app = demo_app();
+    drop(app.update(Message::Go(Page::Settings)));
+    app.now += std::time::Duration::from_secs(1);
+    click(&mut app, "Contour");
+    assert_eq!(app.settings.backdrop, Backdrop::Contour);
+}
+
+#[tokio::test]
+async fn an_accent_colours_the_background_but_not_the_big_player() {
+    use crate::store::Accent;
+    let mut app = demo_app();
+    drop(app.update(Message::Play(List::Likes, 0)));
+    assert!(app.settings.tinted);
+    drop(app.update(Message::Accent(Accent::Blue)));
+    let blue = crate::theme::accent_color(Accent::Blue);
+    assert_eq!(views::accent(&app), blue);
+    assert!(!app.settings.tinted);
+    let [_, middle, _] = views::backdrop_colors(&app);
+    assert!(middle.b > middle.r);
+    drop(app.update(Message::ToggleNowPlaying));
+    assert_eq!(views::accent(&app), crate::theme::TEXT);
+    drop(app.update(Message::Accent(Accent::White)));
 }

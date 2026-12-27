@@ -1,5 +1,5 @@
 use iced::widget::{
-    Column, Row, button, canvas, column, container, image, row, scrollable, space, stack,
+    Column, Row, button, canvas, column, container, image, row, scrollable, sensor, space, stack,
     text_input,
 };
 use iced::{Alignment, ContentFit, Element, Fill, Rectangle, Renderer, Theme, mouse};
@@ -9,9 +9,10 @@ use super::{notice, padded, rows};
 use crate::api::auth::REDIRECT_URI;
 use crate::app::{App, List, Message, Page, Popup, Remote, Session};
 use crate::art::Size;
-use crate::store::Equalizer;
+use crate::store::{Accent, Backdrop, Equalizer};
 use crate::theme::{self, FAINT, MUTED, TEXT, icon, icon_button, label, sides, strong};
 use crate::updater;
+use crate::widgets::backdrop::Scenery;
 use crate::widgets::controls;
 
 const API_KEYS: &str = "https://soundcloud.com/you/apps";
@@ -217,13 +218,23 @@ fn play_buttons<'a>(list: List) -> Row<'a, Message> {
     .spacing(8)
 }
 
-fn more<'a>(available: bool, message: Message) -> Option<Element<'a, Message>> {
-    available.then(|| {
-        container(rows::plain_button("Show more", message))
-            .center_x(Fill)
-            .padding(14)
+/// Loads the next songs shortly before the end of the list comes into view.
+fn more<'a>(
+    app: &'a App,
+    next: Option<&'a String>,
+    message: Message,
+) -> Option<Element<'a, Message>> {
+    let next = next?;
+    let content: Element<'_, Message> = if app.more_failed {
+        rows::plain_button("Try again", message)
+    } else {
+        sensor(label("Loading more…", 13.0, MUTED))
+            .key_ref(next.as_str())
+            .anticipate(900)
+            .on_show(move |_| message.clone())
             .into()
-    })
+    };
+    Some(container(content).center_x(Fill).padding(14).into())
 }
 
 /// A row of covers with arrows; `slot` tells the shelves of a page apart.
@@ -383,7 +394,7 @@ fn likes(app: &App) -> Element<'_, Message> {
         |_| {
             column![
                 rows::tracks(app, List::Likes, None),
-                more(app.likes_next.is_some(), Message::MoreLikes)
+                more(app, app.likes_next.as_ref(), Message::MoreLikes)
             ]
             .into()
         },
@@ -454,7 +465,7 @@ fn search(app: &App) -> Element<'_, Message> {
         |_| {
             column![
                 rows::tracks(app, List::Results, None),
-                more(app.results_next.is_some(), Message::MoreResults)
+                more(app, app.results_next.as_ref(), Message::MoreResults)
             ]
             .into()
         },
@@ -469,7 +480,7 @@ fn downloads(app: &App) -> Element<'_, Message> {
             canvas(Dashes).width(Fill).height(Fill),
             container(
                 column![
-                    icon(Icon::Upload, 24.0, theme::ACCENT),
+                    icon(Icon::Upload, 24.0, theme::accent()),
                     strong("Drop music here", 15.0),
                     label(
                         "MP3, M4A, FLAC, OGG or WAV — or click to choose files",
@@ -706,6 +717,61 @@ fn profile(app: &App) -> Element<'_, Message> {
     )
 }
 
+fn accents(app: &App) -> Element<'_, Message> {
+    let choices = Accent::ALL.map(|accent| {
+        let chosen = app.settings.accent == accent;
+        let dot = container(space().width(16).height(16))
+            .style(move |_| theme::filled(theme::accent_color(accent), 8.0));
+        button(dot)
+            .on_press(Message::Accent(accent))
+            .padding(4)
+            .style(move |_, status| {
+                let alpha = match status {
+                    _ if chosen => 0.95,
+                    button::Status::Hovered | button::Status::Pressed => 0.3,
+                    _ => 0.0,
+                };
+                button::Style {
+                    border: theme::border(1.5, theme::white(alpha), 12.0),
+                    ..button::Style::default()
+                }
+            })
+            .into()
+    });
+    Row::with_children(choices).spacing(3).into()
+}
+
+/// Small pictures of the backgrounds to choose from.
+fn backdrops(app: &App) -> Element<'_, Message> {
+    let colors = super::backdrop_colors(app);
+    let choices = Backdrop::ALL.map(|backdrop| {
+        let chosen = app.settings.backdrop == backdrop;
+        let picture = container(Scenery::preview(backdrop, colors))
+            .width(80)
+            .height(56)
+            .padding(3)
+            .style(move |_| container::Style {
+                border: theme::border(2.0, theme::white(if chosen { 1.0 } else { 0.1 }), 10.0),
+                ..container::Style::default()
+            });
+        let name = label(
+            format!("{backdrop:?}"),
+            12.5,
+            if chosen { TEXT } else { MUTED },
+        );
+        button(column![picture, name].spacing(7).align_x(Alignment::Center))
+            .on_press(Message::Backdrop(backdrop))
+            .padding(0)
+            .style(|_, _| button::Style::default())
+            .into()
+    });
+    Row::with_children(choices)
+        .spacing(13)
+        .wrap()
+        .vertical_spacing(13)
+        .into()
+}
+
 fn settings(app: &App) -> Element<'_, Message> {
     let settings = &app.settings;
     fn option<'a>(
@@ -751,7 +817,7 @@ fn settings(app: &App) -> Element<'_, Message> {
             settings.crossfade,
             1.0,
             true,
-            theme::ACCENT,
+            theme::accent(),
             190,
             Message::Crossfade,
             None,
@@ -813,6 +879,27 @@ fn settings(app: &App) -> Element<'_, Message> {
             column![
                 strong("Settings", 30.0),
                 section("Account", column![account]),
+                section(
+                    "Appearance",
+                    column![
+                        column![
+                            label("Background", 14.0, TEXT),
+                            label("Lies behind every page", 12.0, MUTED),
+                        ]
+                        .spacing(3),
+                        backdrops(app),
+                        option(
+                            "Accent",
+                            "Icons, buttons and a hint of it behind the pages",
+                            accents(app)
+                        ),
+                        option(
+                            "Colours from the song",
+                            "Tints the background with the cover instead of the accent",
+                            switch(settings.tinted, Message::Tinted)
+                        ),
+                    ],
+                ),
                 section(
                     "Playback",
                     column![

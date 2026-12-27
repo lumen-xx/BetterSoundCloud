@@ -11,17 +11,54 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// Some names arrive with their special letters still written as `\\u26E4`.
+fn unescaped(text: String) -> String {
+    let code = |at: &str| {
+        let digits = at.strip_prefix("\\u")?.get(..4)?;
+        let hex = digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+        hex.then(|| u16::from_str_radix(digits, 16).ok()).flatten()
+    };
+    if !text.contains("\\u") {
+        return text;
+    }
+    let (mut done, mut rest) = (String::new(), text.as_str());
+    while let Some(letter) = rest.chars().next() {
+        let mut units = Vec::new();
+        while let Some(unit) = code(rest) {
+            units.push(unit);
+            rest = &rest[6..];
+        }
+        if units.is_empty() {
+            done.push(letter);
+            rest = &rest[letter.len_utf8()..];
+        } else {
+            done.push_str(&String::from_utf16_lossy(&units));
+        }
+    }
+    done
+}
+
+fn text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    nullable(deserializer).map(unescaped)
+}
+
+fn maybe_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::deserialize(deserializer)?.map(unescaped))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct User {
     #[serde(deserialize_with = "nullable")]
     pub urn: String,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "text")]
     pub username: String,
+    #[serde(deserialize_with = "maybe_text")]
     pub full_name: Option<String>,
     pub avatar_url: Option<String>,
     pub city: Option<String>,
     pub country: Option<String>,
+    #[serde(deserialize_with = "maybe_text")]
     pub description: Option<String>,
     pub website: Option<String>,
     #[serde(deserialize_with = "nullable")]
@@ -51,13 +88,15 @@ pub enum Access {
 pub struct Track {
     #[serde(deserialize_with = "nullable")]
     pub urn: String,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "text")]
     pub title: String,
+    #[serde(deserialize_with = "maybe_text")]
     pub metadata_artist: Option<String>,
     pub artwork_url: Option<String>,
     /// Milliseconds.
     #[serde(deserialize_with = "nullable")]
     pub duration: u64,
+    #[serde(deserialize_with = "maybe_text")]
     pub genre: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub permalink_url: String,
@@ -101,8 +140,9 @@ impl Track {
 pub struct Playlist {
     #[serde(deserialize_with = "nullable")]
     pub urn: String,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "text")]
     pub title: String,
+    #[serde(deserialize_with = "maybe_text")]
     pub description: Option<String>,
     pub artwork_url: Option<String>,
     #[serde(deserialize_with = "nullable")]
@@ -156,6 +196,16 @@ mod tests {
         .unwrap();
         assert_eq!(track.duration, 0);
         assert_eq!(track.access, Access::Playable);
+    }
+
+    #[test]
+    fn names_with_written_out_codes_become_letters() {
+        let track: Track = serde_json::from_str(
+            r#"{"title":"C:\\users \\u00e9\\uZZ","metadata_artist":"\\u26E4\\uD835\\uDE9C"}"#,
+        )
+        .unwrap();
+        assert_eq!(track.title, "C:\\users é\\uZZ");
+        assert_eq!(track.artist(), "\u{26E4}\u{1D69C}");
     }
 
     #[test]

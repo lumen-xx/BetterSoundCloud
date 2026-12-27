@@ -1,15 +1,16 @@
 //! Colours, text and the few widget styles the app is made of.
 
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use iced::font::Weight;
 use iced::gradient::Linear;
-use iced::widget::image::Handle;
 use iced::widget::{Button, Container, Text, button, container, scrollable, text, text_input};
 use iced::{
     Background, Border, Color, Element, Font, Length, Padding, Radians, Shadow, Theme, Vector,
 };
 use lucide_icons::Icon;
+
+use crate::store::Accent;
 
 pub const FONT: Font = if cfg!(target_os = "macos") {
     Font::with_name("Helvetica Neue")
@@ -29,40 +30,60 @@ pub const MEDIUM: Font = Font {
 const ICONS: Font = Font::with_name("lucide");
 
 pub const WINDOW: Color = Color::from_rgb8(0x12, 0x11, 0x10);
-/// The player bar: one flat colour, without grain.
+/// The player bar and cards: one flat colour.
 pub const BAR: Color = Color::from_rgb8(0x24, 0x21, 0x1F);
 pub const PAPER: Color = Color::from_rgb8(0x17, 0x15, 0x14);
 pub const TEXT: Color = Color::from_rgb8(0xF5, 0xF2, 0xEE);
 pub const MUTED: Color = Color::from_rgb8(0xA5, 0xA0, 0x9A);
 pub const FAINT: Color = Color::from_rgb8(0x7A, 0x75, 0x70);
-/// White stands out; what lies on it is nearly black.
-pub const ACCENT: Color = TEXT;
+static ACCENT: AtomicU8 = AtomicU8::new(0);
+
+/// Styles are made all over the views, so the chosen accent is kept here for them.
+pub fn set_accent(accent: Accent) {
+    ACCENT.store(accent as u8, Ordering::Relaxed);
+}
+
+pub fn accent() -> Color {
+    let chosen = usize::from(ACCENT.load(Ordering::Relaxed));
+    accent_color(Accent::ALL.get(chosen).copied().unwrap_or_default())
+}
+
+pub fn accent_color(accent: Accent) -> Color {
+    match accent {
+        Accent::White => TEXT,
+        Accent::Orange => Color::from_rgb8(0xFF, 0x6A, 0x1F),
+        Accent::Red => Color::from_rgb8(0xF4, 0x55, 0x55),
+        Accent::Pink => Color::from_rgb8(0xF7, 0x74, 0xAE),
+        Accent::Purple => Color::from_rgb8(0xAC, 0x82, 0xF7),
+        Accent::Blue => Color::from_rgb8(0x5B, 0x9D, 0xFA),
+        Accent::Teal => Color::from_rgb8(0x45, 0xC4, 0xC0),
+        Accent::Green => Color::from_rgb8(0x63, 0xC9, 0x73),
+        Accent::Yellow => Color::from_rgb8(0xF2, 0xC2, 0x4B),
+    }
+}
+
+/// Every accent is light enough for nearly black text.
 pub const ON_ACCENT: Color = WINDOW;
+
+/// Dark, middle and light, for the backgrounds.
+pub fn accent_tones() -> [Color; 3] {
+    let color = accent();
+    if color == TEXT {
+        return TONES;
+    }
+    [
+        blend(color, Color::BLACK, 0.78),
+        blend(color, Color::BLACK, 0.4),
+        blend(color, Color::BLACK, 0.1),
+    ]
+}
+
 /// For songs without a cover.
 pub const TONES: [Color; 3] = [
     Color::from_rgb8(0x2A, 0x26, 0x23),
     Color::from_rgb8(0x6B, 0x64, 0x5E),
     Color::from_rgb8(0xC9, 0xC1, 0xB8),
 ];
-
-/// Fine paper grain, laid under every page.
-pub fn grain() -> Handle {
-    const SIZE: (u32, u32) = (1024, 640);
-    static GRAIN: LazyLock<Handle> = LazyLock::new(|| {
-        let mut state = 0x9E37_79B9u32;
-        let pixels = (0..SIZE.0 * SIZE.1)
-            .flat_map(|_| {
-                state ^= state << 13;
-                state ^= state >> 17;
-                state ^= state << 5;
-                let shade = if state & 1 == 0 { 255 } else { 0 };
-                [shade, shade, shade, (state >> 8) as u8 % 9]
-            })
-            .collect::<Vec<u8>>();
-        Handle::from_rgba(SIZE.0, SIZE.1, pixels)
-    });
-    GRAIN.clone()
-}
 
 pub fn white(alpha: f32) -> Color {
     Color::from_rgba(1.0, 1.0, 1.0, alpha)
@@ -91,7 +112,7 @@ pub fn app() -> Theme {
         iced::theme::Palette {
             background: WINDOW,
             text: TEXT,
-            primary: ACCENT,
+            primary: accent(),
             success: Color::from_rgb8(0x4C, 0xC3, 0x8A),
             warning: Color::from_rgb8(0xE5, 0xB4, 0x55),
             danger: Color::from_rgb8(0xE5, 0x48, 0x4D),
@@ -188,9 +209,9 @@ pub fn framed(status: button::Status) -> button::Style {
 pub fn primary(status: button::Status) -> button::Style {
     let color = match status {
         button::Status::Hovered => Color::WHITE,
-        button::Status::Pressed => blend(ACCENT, Color::BLACK, 0.18),
-        button::Status::Disabled => with_alpha(ACCENT, 0.35),
-        button::Status::Active => ACCENT,
+        button::Status::Pressed => blend(accent(), Color::BLACK, 0.18),
+        button::Status::Disabled => with_alpha(accent(), 0.35),
+        button::Status::Active => accent(),
     };
     button::Style {
         background: Some(color.into()),
@@ -234,12 +255,8 @@ pub fn filled(color: Color, radius: f32) -> container::Style {
 
 /// The sheet every page lies on: warm, nearly black, a little lighter at the top.
 pub fn panel(_: &Theme) -> container::Style {
-    let gradient = Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, Color::from_rgb8(0x20, 0x1B, 0x18))
-        .add_stop(0.45, PAPER)
-        .add_stop(1.0, Color::from_rgb8(0x14, 0x13, 0x12));
     container::Style {
-        background: Some(Background::Gradient(gradient.into())),
+        background: Some(PAPER.into()),
         border: border(1.0, white(0.07), 12.0),
         shadow: Shadow {
             color: black(0.35),
@@ -277,7 +294,7 @@ pub fn popup(_: &Theme) -> container::Style {
 
 pub fn card(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(white(0.035).into()),
+        background: Some(BAR.into()),
         border: border(1.0, white(0.06), 12.0),
         ..container::Style::default()
     }
@@ -292,7 +309,7 @@ pub fn field(_: &Theme, status: text_input::Status) -> text_input::Style {
         border: border(
             1.0,
             if focused {
-                with_alpha(ACCENT, 0.45)
+                with_alpha(accent(), 0.45)
             } else {
                 white(0.09)
             },
@@ -301,7 +318,7 @@ pub fn field(_: &Theme, status: text_input::Status) -> text_input::Style {
         icon: MUTED,
         placeholder: MUTED,
         value: TEXT,
-        selection: with_alpha(ACCENT, 0.25),
+        selection: with_alpha(accent(), 0.25),
     }
 }
 

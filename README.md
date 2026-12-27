@@ -18,6 +18,10 @@ A minimal desktop player for SoundCloud, written entirely in Rust with [iced](ht
 - **The song is the seek bar.** Its waveform shows the loud and quiet parts; hover for the time, click or drag to jump.
 - **Lyrics** that follow the song. Click a line to jump to it.
 - **Profile.** Change your name and picture in the app (when signed in without an API key of your own).
+- **Backgrounds** for the whole app: Glow, Paper, Silk, Contour, Waves, Dots or Plain, in your accent colour or the colours of the song.
+- **Shuffle covers all your likes**, not just the ones already on screen, and long lists load as you scroll.
+- Right-click any song, or use its three dots, to play it next, like it or add it to a playlist.
+- On macOS, closing the window keeps the music playing. Click the Dock icon to get it back, or press ⌘Q to quit.
 - Playlist editing, queue, shuffle, repeat, equalizer presets, media keys, and updates from GitHub.
 
 | | |
@@ -27,7 +31,7 @@ A minimal desktop player for SoundCloud, written entirely in Rust with [iced](ht
 | ![Discover](docs/images/discover.png) | ![Liked songs](docs/images/likes.png) |
 | ![Library](docs/images/library.png) | ![Playlist](docs/images/playlist.png) |
 | ![Search](docs/images/search.png) | ![Queue](docs/images/queue.png) |
-| ![Profile](docs/images/profile.png) | ![Settings](docs/images/settings.png) |
+| ![Backgrounds to choose from](docs/images/settings.png) | ![Paper background with an orange accent](docs/images/page-paper.png) |
 
 ## Install
 
@@ -82,6 +86,7 @@ There is no tracking. The app talks to SoundCloud (through SoundCloud Desktop's 
 | B | Next background, while now playing is open |
 | Esc | Close now playing |
 | ⌘/Ctrl + , | Settings |
+| ⌘W | Hide the window (macOS) |
 
 ## Build it
 

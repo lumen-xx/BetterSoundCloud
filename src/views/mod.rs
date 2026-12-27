@@ -7,35 +7,31 @@ mod rows;
 mod sidebar;
 mod topbar;
 
-use iced::widget::{
-    column, container, image, mouse_area, opaque, pin, row, space, stack, text_input,
-};
+use iced::widget::{column, container, image, mouse_area, opaque, row, space, stack, text_input};
 use iced::{Alignment, ContentFit, Element, Fill, Vector};
 use lucide_icons::Icon;
 
+use crate::api::model::{Playlist, Track};
 use crate::app::{App, Message, Popup};
 use crate::theme::{self, MUTED, TEXT, label, scrolled, sides, strong};
+use crate::widgets::backdrop::Scenery;
+use crate::widgets::controls::presses;
 use crate::widgets::motion::motion;
 
 pub use pages::shelf_id;
 pub use rows::time;
 
+/// From one song in a list to the next.
+pub const ROW: f32 = 57.0;
 /// The scrollable every page lies in.
 pub const PAGE: &str = "page";
 /// The window shows what is behind it, blurred by the system.
 pub const GLASS: bool = cfg!(target_os = "macos");
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let page = container(stack![
-        image(theme::grain())
-            .width(Fill)
-            .height(Fill)
-            .content_fit(ContentFit::Cover)
-            .filter_method(image::FilterMethod::Nearest),
-        column![turning(app), player_bar::view(app)],
-    ])
-    .style(theme::panel)
-    .clip(true);
+    let page = container(column![turning(app), player_bar::view(app)])
+        .style(theme::panel)
+        .clip(true);
     let main = row![
         sidebar::view(app),
         column![
@@ -49,7 +45,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     ];
     // The playing cover shines through the glass around the page.
     let mut glass = stack![space().width(Fill).height(Fill)];
-    if let Some(art) = app.current_art() {
+    if let Some(art) = app.current_art().filter(|_| app.settings.tinted) {
         let fade = app.art_fade.interpolate(0.0, 1.0, app.now);
         glass = glass.push(
             image(art.blur.clone())
@@ -60,18 +56,23 @@ pub fn view(app: &App) -> Element<'_, Message> {
         );
     }
     let tint = if GLASS { 0.7 } else { 0.35 };
+    let pane = theme::blend(theme::WINDOW, backdrop_colors(app)[0], 0.3);
     let mut layers = stack![
         glass,
-        container(main).style(move |_| theme::filled(theme::with_alpha(theme::WINDOW, tint), 0.0))
+        container(main).style(move |_| theme::filled(theme::with_alpha(pane, tint), 0.0))
     ];
 
     let shown = app.open.interpolate(0.0, 1.0, app.now);
     if shown > 0.001 {
-        layers =
-            layers.push(pin(opaque(now_playing::view(app))).y((1.0 - shown) * app.size.height));
+        // Moved as a whole: laid out lower, it would be squeezed into the room that is left.
+        let below = Vector::new(0.0, (1.0 - shown) * app.size.height);
+        layers = layers.push(motion(opaque(now_playing::view(app))).offset(below));
     }
     if let Some(popup) = &app.popup {
-        layers = layers.push(popup_view(app, popup));
+        layers = layers.push(match popup {
+            Popup::Track(track, within) => song_menu(app, track, within.as_ref()),
+            _ => popup_view(app, popup),
+        });
     }
     if let Some((text, since)) = &app.toast {
         let age = app.now.saturating_duration_since(*since).as_secs_f32();
@@ -94,21 +95,83 @@ pub fn view(app: &App) -> Element<'_, Message> {
             },
         ));
     }
-    layers.into()
+    layers.push(presses(Message::Pressed)).into()
+}
+
+/// The song's menu, where the mouse was pressed; it opens to the other side near an edge.
+fn song_menu<'a>(
+    app: &'a App,
+    track: &'a Track,
+    within: Option<&'a Playlist>,
+) -> Element<'a, Message> {
+    const WIDTH: f32 = 224.0;
+    const ROOM: f32 = 290.0;
+    let (at, window) = (app.menu_at, app.size);
+    let mut padding = iced::Padding::ZERO;
+    let horizontal = if at.x + WIDTH + 8.0 > window.width {
+        padding.right = (window.width - at.x).max(8.0);
+        Alignment::End
+    } else {
+        padding.left = at.x;
+        Alignment::Start
+    };
+    let vertical = if at.y + ROOM > window.height {
+        padding.bottom = (window.height - at.y).max(8.0);
+        Alignment::End
+    } else {
+        padding.top = at.y;
+        Alignment::Start
+    };
+    let menu = container(rows::track_menu(app, track, within))
+        .width(WIDTH)
+        .max_height(ROOM - 8.0)
+        .padding(5)
+        .style(|theme| {
+            let mut style = theme::popup(theme);
+            style.border.radius = 10.0.into();
+            style
+        });
+    let outside = mouse_area(space().width(Fill).height(Fill))
+        .on_press(Message::ClosePopup)
+        .on_right_press(Message::ClosePopup);
+    stack![
+        opaque(outside),
+        container(opaque(menu))
+            .width(Fill)
+            .height(Fill)
+            .align_x(horizontal)
+            .align_y(vertical)
+            .padding(padding),
+    ]
+    .into()
+}
+
+/// The big player keeps to the colours of the cover.
+pub fn accent(app: &App) -> iced::Color {
+    match app.open.value() {
+        true => TEXT,
+        false => theme::accent(),
+    }
+}
+
+pub fn backdrop_colors(app: &App) -> [iced::Color; 3] {
+    match app.settings.tinted {
+        true => now_playing::tones(app),
+        false => theme::accent_tones(),
+    }
 }
 
 /// The page, fading in after a change.
 fn turning(app: &App) -> Element<'_, Message> {
     let arrived = app.turn.interpolate(0.0, 1.0, app.now);
-    let mut layers = stack![container(pages::view(app)).height(Fill)];
+    let (backdrop, colors) = (app.settings.backdrop, backdrop_colors(app));
+    let mut layers = stack![
+        Scenery::page(backdrop, colors),
+        container(pages::view(app)).height(Fill)
+    ];
     if arrived < 1.0 {
-        let veil = theme::with_alpha(theme::PAPER, (1.0 - arrived).powf(0.7));
-        layers = layers.push(
-            container(space())
-                .width(Fill)
-                .height(Fill)
-                .style(move |_| theme::filled(veil, 0.0)),
-        );
+        let veil = (1.0 - arrived).powf(0.7);
+        layers = layers.push(Scenery::veil(backdrop, colors, veil));
     }
     layers.height(Fill).into()
 }
@@ -124,7 +187,8 @@ fn popup_view<'a>(app: &'a App, popup: &'a Popup) -> Element<'a, Message> {
         .on_press(Message::ClosePopup)
     };
     let body: Element<'_, Message> = match popup {
-        Popup::Track(track, within) => rows::track_menu(app, track, within.as_ref()),
+        // Has a menu of its own.
+        Popup::Track(..) => space().into(),
         Popup::Profile(name) => column![
             strong("Edit profile", 16.0),
             label("Display name", 12.0, MUTED),
@@ -202,6 +266,7 @@ pub fn padded<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Messa
         left: 30.0,
     }))
     .id(iced::widget::Id::new(PAGE))
+    .on_scroll(|viewport| Message::Scrolled(viewport.absolute_offset().y))
     .into()
 }
 
@@ -212,5 +277,5 @@ pub fn track_row_for_tests<'a>(
     play: Message,
     menu: Popup,
 ) -> Element<'a, Message> {
-    rows::track_row(app, track, play, Some(menu))
+    rows::track_row(app, track, play, menu)
 }

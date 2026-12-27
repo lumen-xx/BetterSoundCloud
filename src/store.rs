@@ -97,6 +97,61 @@ impl Scene {
     }
 }
 
+/// The colour of what is chosen, playing or liked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Accent {
+    #[default]
+    White,
+    Orange,
+    Red,
+    Pink,
+    Purple,
+    Blue,
+    Teal,
+    Green,
+    Yellow,
+}
+
+impl Accent {
+    pub const ALL: [Self; 9] = [
+        Self::White,
+        Self::Orange,
+        Self::Red,
+        Self::Pink,
+        Self::Purple,
+        Self::Blue,
+        Self::Teal,
+        Self::Green,
+        Self::Yellow,
+    ];
+}
+
+/// What lies behind the pages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Backdrop {
+    #[default]
+    Glow,
+    Paper,
+    Silk,
+    Contour,
+    Waves,
+    Dots,
+    Plain,
+}
+
+impl Backdrop {
+    /// In the order the shader numbers them.
+    pub const ALL: [Self; 7] = [
+        Self::Glow,
+        Self::Paper,
+        Self::Silk,
+        Self::Contour,
+        Self::Waves,
+        Self::Dots,
+        Self::Plain,
+    ];
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -113,6 +168,10 @@ pub struct Settings {
     pub scene: Scene,
     /// Every song brings the next scene.
     pub scene_per_song: bool,
+    pub accent: Accent,
+    pub backdrop: Backdrop,
+    /// The backdrop takes its colours from the cover.
+    pub tinted: bool,
 }
 
 impl Default for Settings {
@@ -136,6 +195,9 @@ impl Default for Settings {
             sidebar: true,
             scene: Scene::default(),
             scene_per_song: false,
+            accent: Accent::default(),
+            backdrop: Backdrop::default(),
+            tinted: true,
         }
     }
 }

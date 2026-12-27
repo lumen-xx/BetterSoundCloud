@@ -4,12 +4,14 @@ use std::time::{Duration, Instant};
 
 use iced::{Task, window};
 
-use crate::app::{App, List, Message, Page, Panel};
-use crate::store::Scene;
+use crate::app::{App, List, Message, Page, Panel, Popup};
+use crate::store::{Accent, Backdrop, Scene};
 
-const SHOTS: [&str; 25] = [
+const SHOTS: [&str; 36] = [
     "discover",
     "likes",
+    "menu",
+    "menu-playlists",
     "library",
     "playlists",
     "playlist",
@@ -17,7 +19,16 @@ const SHOTS: [&str; 25] = [
     "profile",
     "downloads",
     "settings",
+    "accent-blue",
+    "accent-orange",
+    "pages-paper",
+    "pages-silk",
+    "pages-contour",
+    "pages-waves",
+    "pages-dots",
+    "pages-plain",
     "collapsed",
+    "player",
     "now-playing",
     "halo",
     "aurora",
@@ -55,6 +66,12 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
         "discover" => app.update(Message::Play(List::Likes, 0)),
         "library" => app.update(Message::Go(Page::Library)),
         "likes" => app.update(Message::Go(Page::Likes)),
+        "menu" => {
+            drop(app.update(Message::Pressed(iced::Point::new(470.0, 330.0))));
+            let track = app.list(&List::Likes)[1].clone();
+            app.update(Message::Popup(Popup::Track(track, None)))
+        }
+        "menu-playlists" => app.update(Message::MenuPlaylists(true)),
         "playlists" => app.update(Message::Go(Page::Playlists)),
         "playlist" => app.update(Message::Go(Page::Playlist("demo-playlist:0".into()))),
         "search" => {
@@ -64,7 +81,15 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
         "profile" => app.update(Message::Go(Page::Profile)),
         "downloads" => app.update(Message::Go(Page::Downloads)),
         "settings" => app.update(Message::Go(Page::Settings)),
+        "accent-blue" => app.update(Message::Accent(Accent::Blue)),
+        "accent-orange" => Task::batch([
+            app.update(Message::Accent(Accent::Orange)),
+            app.update(Message::Go(Page::Likes)),
+        ]),
         "collapsed" => Task::batch([
+            app.update(Message::Accent(Accent::White)),
+            app.update(Message::Tinted(true)),
+            app.update(Message::Backdrop(Backdrop::default())),
             app.update(Message::ToggleSidebar),
             app.update(Message::Go(Page::Discover)),
         ]),
@@ -76,9 +101,19 @@ pub fn step(app: &mut App, step: usize) -> Task<Message> {
                 app.update(Message::ToggleNowPlaying),
             ])
         }
-        "now-playing" => {
+        "player" => {
             app.seek(36.5);
             app.update(Message::ToggleNowPlaying)
+        }
+        "now-playing" => app.update(Message::ShowPanel(Panel::Lyrics)),
+        name if name.starts_with("pages-") => {
+            let chosen = Backdrop::ALL
+                .into_iter()
+                .find(|backdrop| name[6..] == format!("{backdrop:?}").to_lowercase());
+            Task::batch([
+                app.update(Message::Go(Page::Discover)),
+                app.update(Message::Backdrop(chosen.unwrap_or_default())),
+            ])
         }
         "queue" => {
             app.scene_menu = false;

@@ -6,10 +6,10 @@ use iced::{Alignment, Color, ContentFit, Element, Fill, Point};
 use lucide_icons::Icon;
 
 use super::{player_bar, rows};
-use crate::app::{App, Message, Panel};
+use crate::app::{App, Message, Panel, Popup};
 use crate::lyrics::{self, Line, Lyrics};
 use crate::store::Scene;
-use crate::theme::{self, ACCENT, MUTED, TEXT, icon, icon_button, label, scrolled, sides, strong};
+use crate::theme::{self, MUTED, TEXT, icon, icon_button, label, scrolled, sides, strong};
 use crate::widgets::blobs::{Blobs, blobs};
 use crate::widgets::controls::switch;
 
@@ -106,7 +106,7 @@ fn scene_menu(app: &App) -> Element<'_, Message> {
         .style(move |_, status| {
             let mut style = theme::ghost(status, 9.0);
             if chosen {
-                style.background = Some(ACCENT.into());
+                style.background = Some(TEXT.into());
             }
             style
         })
@@ -200,12 +200,13 @@ fn tone(app: &App, panel: Panel) -> Color {
 }
 
 /// The colours of the cover, blending from the last song's.
-fn tones(app: &App) -> [Color; 3] {
-    let now = app.current_art().map_or(theme::TONES, |art| art.tones);
+pub fn tones(app: &App) -> [Color; 3] {
     let before = app
         .previous_art
         .as_ref()
         .map_or(theme::TONES, |art| art.tones);
+    // Keeps the last colours until the new cover is there.
+    let now = app.current_art().map_or(before, |art| art.tones);
     let fade = app.art_fade.interpolate(0.0, 1.0, app.now);
     [0, 1, 2].map(|tone| theme::blend(before[tone], now[tone], fade))
 }
@@ -272,14 +273,11 @@ fn song(app: &App) -> Element<'_, Message> {
         .on_press(Message::ToggleNowPlaying)
         .padding(0)
         .style(|_, _| button::Style::default());
+    let picture = rows::with_menu(picture, track);
     let state = match app.player.buffering() {
         Some(progress) => format!("Loading {:.0}%", progress * 100.0),
         None => track.artist().to_owned(),
     };
-    let link = (!track.permalink_url.is_empty()).then(|| {
-        icon_button(Icon::ExternalLink, 15.0, theme::white(0.6))
-            .on_press(Message::OpenLink(track.permalink_url.clone()))
-    });
     let clock = |seconds, color| label(rows::time(seconds), 12.0, color).font(theme::MEDIUM);
     // As on SoundCloud: the time played above the length, right of the wave.
     let times = column![
@@ -302,14 +300,13 @@ fn song(app: &App) -> Element<'_, Message> {
                     .clip(true),
             ]
             .spacing(5),
-            link,
             rows::heart(app, track, 19.0),
         ]
         .spacing(6)
         .height(WORDS)
         .align_y(Alignment::Center),
         row![
-            container(player_bar::waveform(app, ACCENT, true, WAVE)).width(Fill),
+            container(player_bar::waveform(app, TEXT, true, WAVE)).width(Fill),
             times
         ]
         .spacing(8)
@@ -419,7 +416,14 @@ fn queue_view(app: &App) -> Element<'_, Message> {
     let rows: Vec<_> = queue
         .upcoming()
         .take(100)
-        .map(|(place, track)| rows::track_row(app, track, Message::Jump(place), None))
+        .map(|(place, track)| {
+            rows::track_row(
+                app,
+                track,
+                Message::Jump(place),
+                Popup::Track(track.clone(), None),
+            )
+        })
         .collect();
     let empty = rows.is_empty().then(|| {
         label(

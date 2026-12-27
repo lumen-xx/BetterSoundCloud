@@ -19,7 +19,8 @@ use crate::backend::Backend;
 use crate::lyrics::{self, Lyrics};
 use crate::media::{Command, MediaKeys};
 use crate::player::{Phase, Player, Signal};
-use crate::store::{self, Equalizer, Scene, Secrets, Settings};
+use crate::store::{self, Accent, Backdrop, Equalizer, Scene, Secrets, Settings};
+use crate::theme;
 use crate::updater::{self, Update};
 use crate::widgets::waveform::Peaks;
 use crate::{demo, local};
@@ -150,10 +151,19 @@ pub enum Message {
     ShowPanel(Panel),
     Popup(Popup),
     ClosePopup,
+    /// Where the mouse was pressed; menus open there.
+    Pressed(iced::Point),
+    /// The song menu shows the playlists to add to.
+    MenuPlaylists(bool),
 
     ToggleSidebar,
     Scene(Scene),
     ScenePerSong(bool),
+    Backdrop(Backdrop),
+    Tinted(bool),
+    Accent(Accent),
+    /// The close button on macOS: the window goes, the music stays.
+    HideApp,
     ToggleScenes,
     /// Moves a shelf of covers left (-1) or right (1).
     Slide(usize, f32),
@@ -172,6 +182,7 @@ pub enum Message {
 
     Likes(Result<Batch<Track>, Error>),
     MoreLikes,
+    Scrolled(f32),
     LikesMore(Result<Batch<Track>, Error>),
     Playlists(Result<Vec<Playlist>, Error>),
     PlaylistTracks(String, Result<Vec<Track>, Error>),
@@ -267,6 +278,9 @@ pub struct App {
     pub back: Vec<Page>,
     pub forward: Vec<Page>,
     pub popup: Option<Popup>,
+    pub pressed: iced::Point,
+    pub menu_at: iced::Point,
+    pub menu_playlists: bool,
     /// The new page fading in.
     pub turn: Animation<bool>,
     pub side: Animation<bool>,
@@ -291,6 +305,15 @@ pub struct App {
     pub results_next: Option<String>,
     search_round: u64,
     loading_more: bool,
+    loading_likes: bool,
+    /// Loading the next songs of a list failed; it is not tried again by itself.
+    pub more_failed: bool,
+    /// All likes are being loaded, to shuffle them.
+    all_likes: bool,
+    /// The list the queue was made from.
+    playing_from: Option<List>,
+    /// How far the page is scrolled.
+    pub offset: f32,
 
     pub player: Player,
     failures: u32,
@@ -324,6 +347,24 @@ pub struct Launch {
     pub tour: Option<PathBuf>,
 }
 
+fn fade_in() -> Animation<bool> {
+    Animation::new(false)
+        .duration(Duration::from_millis(900))
+        .easing(Easing::EaseInOut)
+        .go(true, Instant::now())
+}
+
+/// Like ⌘H: a click on the Dock icon brings the window back.
+#[cfg(target_os = "macos")]
+fn hide_app() {
+    if let Some(main) = objc2::MainThreadMarker::new() {
+        objc2_app_kit::NSApplication::sharedApplication(main).hide(None);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn hide_app() {}
+
 impl App {
     pub fn new(launch: &Launch) -> (Self, Task<Message>) {
         let settings = if launch.demo {
@@ -331,6 +372,7 @@ impl App {
         } else {
             Settings::load()
         };
+        theme::set_accent(settings.accent);
         let secrets = if launch.demo {
             Secrets::default()
         } else {
@@ -376,6 +418,9 @@ impl App {
             back: Vec::new(),
             forward: Vec::new(),
             popup: None,
+            pressed: iced::Point::ORIGIN,
+            menu_at: iced::Point::ORIGIN,
+            menu_playlists: false,
             likes: Remote::Idle,
             likes_next: None,
             liked: HashSet::new(),
@@ -393,13 +438,18 @@ impl App {
             results_next: None,
             search_round: 0,
             loading_more: false,
+            loading_likes: false,
+            more_failed: false,
+            all_likes: false,
+            playing_from: None,
+            offset: 0.0,
             failures: 0,
             dragging: None,
             muted: None,
             media: None,
             gallery: Gallery::default(),
             open: motion(false, 460),
-            panel: Some(Panel::Lyrics),
+            panel: None,
             lyrics: Lyrics::Off,
             scroll: 0.0,
             flow: 0.0,
@@ -451,9 +501,18 @@ impl App {
                 _ => None,
             }),
         ];
-        let moving = [&self.open, &self.turn, &self.side, &self.pop]
-            .iter()
-            .any(|animation| animation.is_animating(self.now));
+        if cfg!(target_os = "macos") {
+            all.push(window::close_requests().map(|_| Message::HideApp));
+        }
+        let moving = [
+            &self.open,
+            &self.turn,
+            &self.side,
+            &self.pop,
+            &self.art_fade,
+        ]
+        .iter()
+        .any(|animation| animation.is_animating(self.now));
         if self.open.value() || moving || self.glide.is_some() || self.toast.is_some() {
             all.push(window::frames().map(Message::Frame));
         }
@@ -537,14 +596,60 @@ impl App {
         self.now = Instant::now();
         self.turn = motion(false, 320).go(true, self.now);
         self.glide = None;
-        let top = operation::scroll_to(
+        let top = self.scroll_up();
+        Task::batch([top, self.arrive()])
+    }
+
+    fn scroll_up(&mut self) -> Task<Message> {
+        self.offset = 0.0;
+        self.more_failed = false;
+        operation::scroll_to(
             Id::new(crate::views::PAGE),
             AbsoluteOffset {
                 x: None,
                 y: Some(0.0),
             },
-        );
-        Task::batch([top, self.arrive()])
+        )
+    }
+
+    /// The songs of a long list that are on the screen or close to it.
+    pub fn rows_near(&self, count: usize) -> std::ops::Range<usize> {
+        const AROUND: usize = 14;
+        const HEADER: f32 = 200.0;
+        let shown = (self.size.height / crate::views::ROW).ceil() as usize + 2 * AROUND;
+        let first = ((self.offset - HEADER).max(0.0) / crate::views::ROW) as usize;
+        let first = first
+            .saturating_sub(AROUND)
+            .min(count.saturating_sub(shown));
+        first..(first + shown).min(count)
+    }
+
+    fn covers_near(&mut self) -> Task<Message> {
+        let list = match &self.page {
+            Page::Likes => List::Likes,
+            Page::Search => List::Results,
+            Page::Recent => List::Recent,
+            Page::Downloads => List::Downloads,
+            Page::Profile => List::Mine,
+            Page::Playlist(urn) => List::Playlist(urn.clone()),
+            Page::Discover | Page::Library | Page::Playlists | Page::Settings => {
+                return Task::none();
+            }
+        };
+        let tracks = self.list(&list);
+        let near = tracks[self.rows_near(tracks.len())].to_vec();
+        self.covers(&near)
+    }
+
+    /// Shuffling the likes covers all of them, so the ones not loaded yet are fetched.
+    fn shuffle_all(&mut self) -> Task<Message> {
+        self.all_likes = self.player.queue.shuffle
+            && self.playing_from == Some(List::Likes)
+            && self.likes_next.is_some();
+        match self.all_likes {
+            true => self.update(Message::MoreLikes),
+            false => Task::none(),
+        }
     }
 
     /// Loads what the page now showing needs.
@@ -682,8 +787,10 @@ impl App {
     }
 
     fn covers(&mut self, tracks: &[Track]) -> Task<Message> {
+        // Long lists load theirs while scrolling.
         let urls: Vec<_> = tracks
             .iter()
+            .take(80)
             .map(|track| track.artwork().map(str::to_owned))
             .collect();
         self.artwork(urls, art::Size::Small)
@@ -698,8 +805,10 @@ impl App {
             return Task::none();
         }
         self.player.queue.set(&tracks, index);
+        self.playing_from = Some(list.clone());
         self.failures = 0;
-        self.start(None)
+        let start = self.start(None);
+        Task::batch([start, self.shuffle_all()])
     }
 
     fn start(&mut self, fade: Option<f64>) -> Task<Message> {
@@ -713,11 +822,7 @@ impl App {
         {
             self.previous_art = Some(art);
         }
-        let now = Instant::now();
-        self.art_fade = Animation::new(false)
-            .duration(Duration::from_millis(900))
-            .easing(Easing::EaseInOut)
-            .go(true, now);
+        self.art_fade = fade_in();
         self.scroll = 0.0;
         self.dragging = None;
         if self.settings.scene_per_song {
@@ -767,8 +872,16 @@ impl App {
 
     /// Gets the next track into memory early, or finds more music when the queue runs out.
     fn prepare_next(&mut self) -> Task<Message> {
+        // The list goes on after the songs loaded so far.
+        let ends = self.player.queue.upcoming().next().is_none();
+        let goes_on = self.playing_from == Some(List::Likes) && self.likes_next.is_some();
+        let more = (ends && goes_on).then(|| self.update(Message::MoreLikes));
         if let Some(next) = self.player.queue.peek().cloned() {
-            return self.fetch(next);
+            let next = self.fetch(next);
+            return Task::batch([next, more.unwrap_or_else(Task::none)]);
+        }
+        if let Some(more) = more {
+            return more;
         }
         let Some(track) = self
             .player
@@ -979,6 +1092,9 @@ impl App {
         self.backend = Backend::None;
         self.likes = Remote::Idle;
         self.likes_next = None;
+        self.loading_likes = false;
+        self.all_likes = false;
+        self.playing_from = None;
         self.liked.clear();
         self.playlists = Remote::Idle;
         self.playlist_tracks.clear();
@@ -1035,6 +1151,7 @@ impl App {
                 ("[", _) => self.update(Message::Back),
                 ("]", _) => self.update(Message::Forward),
                 (",", _) => self.go(Page::Settings),
+                ("w", _) if cfg!(target_os = "macos") => self.update(Message::HideApp),
                 ("l", _) => self.update(Message::ToggleNowPlaying),
                 (_, Key::Named(Named::ArrowRight)) => self.update(Message::Next),
                 (_, Key::Named(Named::ArrowLeft)) => self.update(Message::Previous),
@@ -1122,6 +1239,9 @@ impl App {
             Message::ToggleNowPlaying => {
                 if self.player.queue.current().is_some() || self.open.value() {
                     let open = !self.open.value();
+                    if open {
+                        self.panel = None;
+                    }
                     self.popup = None;
                     self.scene_menu = false;
                     self.now = Instant::now();
@@ -1134,13 +1254,21 @@ impl App {
                 } else {
                     Some(panel)
                 };
+                let coming: Vec<_> = self.player.queue.upcoming().take(80).collect();
+                let coming: Vec<_> = coming.into_iter().map(|(_, track)| track.clone()).collect();
+                let covers = self.covers(&coming);
                 if !self.open.value() {
-                    return self.update(Message::ToggleNowPlaying);
+                    let open = self.update(Message::ToggleNowPlaying);
+                    self.panel = Some(panel);
+                    return Task::batch([covers, open]);
                 }
+                return covers;
             }
             Message::Popup(popup) => {
                 self.playlist_name.clear();
                 self.popup = Some(popup);
+                self.menu_at = self.pressed;
+                self.menu_playlists = false;
                 self.now = Instant::now();
                 self.pop = motion(false, 260).go(true, self.now);
                 if self.user().is_some() && self.playlists.needs_load() {
@@ -1148,6 +1276,8 @@ impl App {
                 }
             }
             Message::ClosePopup => self.popup = None,
+            Message::Pressed(at) => self.pressed = at,
+            Message::MenuPlaylists(shown) => self.menu_playlists = shown,
 
             Message::ToggleSidebar => {
                 self.settings.sidebar = !self.settings.sidebar;
@@ -1165,6 +1295,22 @@ impl App {
                 self.settings.scene_per_song = on;
                 self.save();
             }
+            Message::Backdrop(backdrop) => {
+                self.settings.backdrop = backdrop;
+                self.save();
+            }
+            Message::Tinted(on) => {
+                self.settings.tinted = on;
+                self.save();
+            }
+            Message::Accent(accent) => {
+                theme::set_accent(accent);
+                self.settings.accent = accent;
+                // The background shows it, too, instead of the song's colours.
+                self.settings.tinted = false;
+                self.save();
+            }
+            Message::HideApp => hide_app(),
             Message::ToggleScenes => self.scene_menu = !self.scene_menu,
             Message::Slide(shelf, direction) => {
                 let left = match self.glide {
@@ -1250,26 +1396,53 @@ impl App {
                     false => covers,
                 };
             }
+            Message::Scrolled(offset) => {
+                let count = usize::MAX / 2;
+                let before = self.rows_near(count);
+                self.offset = offset;
+                if self.rows_near(count) != before {
+                    return self.covers_near();
+                }
+            }
             Message::MoreLikes => {
-                if let Some(next) = self.likes_next.clone().filter(|_| !self.loading_more) {
-                    self.loading_more = true;
+                if let Some(next) = self.likes_next.clone().filter(|_| !self.loading_likes) {
+                    self.loading_likes = true;
+                    self.more_failed = false;
                     return Task::perform(self.backend.clone().more(next), Message::LikesMore);
                 }
             }
             Message::LikesMore(result) => {
-                self.loading_more = false;
-                match result {
-                    Ok(page) => {
-                        self.likes_next = page.next_href;
-                        self.mark_liked(&page.collection);
-                        let task = self.covers(&page.collection);
-                        if let Remote::Ready(likes) = &mut self.likes {
-                            likes.extend(page.collection);
-                        }
-                        return task;
+                self.loading_likes = false;
+                let page = match result {
+                    Ok(page) => page,
+                    Err(error) => {
+                        self.all_likes = false;
+                        self.more_failed = true;
+                        self.failed(&error);
+                        return Task::none();
                     }
-                    Err(error) => self.failed(&error),
+                };
+                self.likes_next = page.next_href;
+                self.mark_liked(&page.collection);
+                if let Remote::Ready(likes) = &mut self.likes {
+                    // Liking a song meanwhile shifts the pages, which repeats some.
+                    let known: HashSet<_> = likes.iter().map(|track| track.urn.clone()).collect();
+                    let new = page.collection.iter();
+                    likes.extend(new.filter(|track| !known.contains(&track.urn)).cloned());
                 }
+                let mut tasks = vec![self.covers_near()];
+                if self.playing_from == Some(List::Likes) {
+                    let ended = self.player.queue.upcoming().next().is_none();
+                    self.player.queue.join(&page.collection);
+                    if ended {
+                        tasks.push(self.prepare_next());
+                    }
+                }
+                self.all_likes &= self.likes_next.is_some();
+                if self.all_likes {
+                    tasks.push(self.update(Message::MoreLikes));
+                }
+                return Task::batch(tasks);
             }
             Message::Playlists(result) => {
                 self.playlists = result.into();
@@ -1319,10 +1492,12 @@ impl App {
                 self.searched = query.clone();
                 self.results = Remote::Loading;
                 self.results_next = None;
+                self.loading_more = false;
+                let top = self.scroll_up();
                 let search = Task::perform(self.backend.clone().search(query), move |result| {
                     Message::Results(round, result)
                 });
-                return Task::batch([self.go(Page::Search), search]);
+                return Task::batch([top, self.go(Page::Search), search]);
             }
             Message::Results(round, result) => {
                 if round == self.search_round {
@@ -1336,6 +1511,7 @@ impl App {
             Message::MoreResults => {
                 if let Some(next) = self.results_next.clone().filter(|_| !self.loading_more) {
                     self.loading_more = true;
+                    self.more_failed = false;
                     let round = self.search_round;
                     return Task::perform(self.backend.clone().more(next), move |result| {
                         Message::ResultsMore(round, result)
@@ -1343,20 +1519,25 @@ impl App {
                 }
             }
             Message::ResultsMore(round, result) => {
+                if round != self.search_round {
+                    return Task::none();
+                }
                 self.loading_more = false;
                 match result {
-                    Ok(page) if round == self.search_round => {
+                    Ok(page) => {
                         self.results_next = page.next_href;
-                        let task = self.covers(&page.collection);
                         if let Remote::Ready(results) = &mut self.results {
                             results.extend(page.collection);
                         }
-                        return task;
+                        return self.covers_near();
                     }
-                    Ok(_) => {}
-                    Err(error) => self.failed(&error),
+                    Err(error) => {
+                        self.more_failed = true;
+                        self.failed(&error);
+                    }
                 }
             }
+
             Message::Refresh => {
                 if self.user().is_none() {
                     return self.scan();
@@ -1408,6 +1589,7 @@ impl App {
                 self.popup = None;
                 if self.player.queue.is_empty() {
                     self.player.queue.set(&[track], 0);
+                    self.playing_from = None;
                     return self.start(None);
                 }
                 self.say(format!("{} plays next", track.title));
@@ -1461,7 +1643,8 @@ impl App {
             }
             Message::Shuffle => {
                 self.player.queue.toggle_shuffle();
-                return self.prepare_next();
+                let next = self.prepare_next();
+                return Task::batch([next, self.shuffle_all()]);
             }
             Message::Repeat => {
                 self.player.queue.repeat = self.player.queue.repeat.cycle();
@@ -1521,7 +1704,14 @@ impl App {
                     self.lyrics = lyrics;
                 }
             }
-            Message::Artwork(key, art) => self.gallery.insert(key, art),
+            Message::Artwork(key, art) => {
+                let current = self.player.queue.current().and_then(Track::artwork);
+                if key.1 == art::Size::Large && current == Some(key.0.as_str()) {
+                    // Only now there are colours to change to.
+                    self.art_fade = fade_in();
+                }
+                self.gallery.insert(key, art);
+            }
             Message::Peaks(urn, peaks) => {
                 // The last few are enough: the current song, the next, and one step back.
                 if self.peaks.len() > 3 {
@@ -1531,6 +1721,7 @@ impl App {
             }
 
             Message::Like(track) => {
+                self.popup = None;
                 if track.is_local() || self.user().is_none() {
                     return Task::none();
                 }

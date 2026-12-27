@@ -4,7 +4,7 @@ use lucide_icons::Icon;
 
 use super::rows;
 use crate::app::{App, Message, Page};
-use crate::theme::{self, ACCENT, MUTED, TEXT, icon, label};
+use crate::theme::{self, MUTED, icon, label};
 
 const OPEN: f32 = 208.0;
 /// The top bar is as high as the closed sidebar is wide.
@@ -94,10 +94,18 @@ fn entry(
     let text = |content: String, size, color| {
         label(content, size, color).wrapping(iced::widget::text::Wrapping::None)
     };
-    let tone = if selected { TEXT } else { theme::white(0.78) };
     let content = row![
-        icon(glyph, 17.0, if selected { ACCENT } else { MUTED }),
-        text(name.to_owned(), 13.5, fade(tone)).font(theme::MEDIUM),
+        // Only the icon tells which page is open.
+        icon(
+            glyph,
+            17.0,
+            if selected {
+                theme::accent()
+            } else {
+                theme::white(0.42)
+            }
+        ),
+        text(name.to_owned(), 13.5, fade(theme::white(0.8))).font(theme::MEDIUM),
         space::horizontal(),
         count
             .filter(|_| open > 0.4)
@@ -115,6 +123,6 @@ fn entry(
         })
         .width(Fill)
         .height(ENTRY)
-        .style(move |_, status| theme::row_button(status, selected))
+        .style(move |_, status| theme::row_button(status, false))
         .into()
 }

@@ -152,6 +152,25 @@ impl Queue {
         self.tracks.len() > before
     }
 
+    /// Adds more of the list that is playing: in its order, or shuffled among what is to come.
+    /// The very next track stays, as it may be loaded already.
+    pub fn join(&mut self, tracks: &[Track]) {
+        let mut known: std::collections::HashSet<String> =
+            self.tracks.iter().map(|track| track.urn.clone()).collect();
+        for track in tracks {
+            if track.is_blocked() || !known.insert(track.urn.clone()) {
+                continue;
+            }
+            let end = self.order.len();
+            let place = match self.shuffle {
+                true => rand::random_range((self.at + 2).min(end)..=end),
+                false => end,
+            };
+            self.order.insert(place, self.tracks.len());
+            self.tracks.push(track.clone());
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tracks.is_empty()
     }
@@ -161,6 +180,29 @@ impl Queue {
 mod tests {
     use super::*;
     use crate::api::model::Access;
+
+    #[test]
+    fn songs_that_load_later_are_shuffled_in_and_keep_the_next_one() {
+        let all = tracks(200);
+        let mut queue = Queue {
+            shuffle: true,
+            ..Queue::default()
+        };
+        queue.set(&all[..20], 3);
+        let next = queue.peek().unwrap().urn.clone();
+        queue.join(&all);
+        assert_eq!(queue.peek().unwrap().urn, next);
+        let coming: Vec<usize> = queue
+            .upcoming()
+            .map(|(_, track)| track.urn.parse().unwrap())
+            .collect();
+        assert_eq!(coming.len(), 199);
+        // Not simply behind the first 20.
+        assert!(coming[..30].iter().any(|&urn| urn >= 20));
+        queue.toggle_shuffle();
+        assert_eq!(now(&queue), "3");
+        assert_eq!(queue.peek().unwrap().urn, "4");
+    }
 
     fn tracks(count: usize) -> Vec<Track> {
         (0..count)
