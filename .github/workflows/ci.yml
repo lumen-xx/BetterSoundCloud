@@ -29,7 +29,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev pkg-config
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      # The moving shapes on their own: Windows runners have no graphics card, and its stand-in
+      # gives up when pages are drawn at the same time.
+      - run: cargo test --locked -- --skip widgets::blobs::
+      - run: cargo test --locked widgets::blobs::
 
   engine:
     runs-on: ubuntu-22.04
